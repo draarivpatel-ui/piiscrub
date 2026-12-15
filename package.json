@@ -1,0 +1,12 @@
+{
+  "name": "piiscrub-frontier26",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Offline-first LLM prompt PII redaction, Luhn-validated pseudonymization, and local rehydration vault.",
+  "scripts": {
+    "check": "node --check src/pii_engine.js && node --check src/app.js && node --check sw.js && node --check tests/piiscrub.test.mjs",
+    "test": "node --test tests/piiscrub.test.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

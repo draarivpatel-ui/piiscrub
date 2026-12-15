@@ -1,0 +1,322 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="PiiScrub is an offline-first LLM prompt PII redaction, checksum-validated pseudonymization, and local rehydration vault.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4efe6">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#111614">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Permissions-Policy" content="geolocation=(), camera=(), microphone=(), payment=(), usb=(), serial=(), bluetooth=()">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta name="application-manifest" content="manifest.webmanifest">
+<link rel="stylesheet" href="styles.css">
+<title>PiiScrub</title>
+</head>
+<body>
+<svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="icon-shield" viewBox="0 0 24 24">
+      <path d="M12 3.2 18.8 6v5.1c0 4.4-2.8 7.7-6.8 9.7-4-2-6.8-5.3-6.8-9.7V6L12 3.2Z"></path>
+      <path d="m8.7 12 2.1 2.1 4.5-5"></path>
+    </symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24">
+      <rect x="8" y="8" width="11" height="12" rx="2"></rect>
+      <path d="M5 15V5.5A1.5 1.5 0 0 1 6.5 4H16"></path>
+    </symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24">
+      <path d="M12 4v10"></path>
+      <path d="m7.5 10.5 4.5 4.5 4.5-4.5"></path>
+      <path d="M5 19h14"></path>
+    </symbol>
+    <symbol id="icon-theme" viewBox="0 0 24 24">
+      <path d="M12 4.5a7.5 7.5 0 1 0 7.5 7.5A5.8 5.8 0 0 1 12 4.5Z"></path>
+    </symbol>
+    <symbol id="icon-scan" viewBox="0 0 24 24">
+      <path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8"></path>
+      <path d="M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8"></path>
+      <path d="M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16"></path>
+      <path d="M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"></path>
+      <path d="M7 12h10"></path>
+    </symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24">
+      <rect x="5" y="10" width="14" height="10" rx="2"></rect>
+      <path d="M8 10V7a4 4 0 0 1 8 0v3"></path>
+    </symbol>
+    <symbol id="icon-reset" viewBox="0 0 24 24">
+      <path d="M4 5v5h5"></path>
+      <path d="M4.5 10a8 8 0 1 1 1 6"></path>
+    </symbol>
+  </defs>
+</svg>
+<a class="skip-link" href="#rawInput">Skip to prompt input</a>
+
+<header class="app-header">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+      <path class="brand-shield" d="M24 4.5 39 10.8v11.1c0 9.8-6.1 17-15 21.6-8.9-4.6-15-11.8-15-21.6V10.8L24 4.5Z"></path>
+      <path class="brand-lines" d="M15 18h18M15 24h12M15 30h15"></path>
+      <path class="brand-check" d="m18 25 4 4 9-10"></path>
+    </svg>
+    <h1>PiiScrub</h1>
+  </div>
+  <div class="header-status" id="storageStatus" role="status">
+    <span class="status-dot" aria-hidden="true"></span>
+    <span id="storageStatusText">Local only</span>
+  </div>
+  <div class="header-actions">
+    <button type="button" class="btn btn-quiet" id="printBtn">Print brief</button>
+    <button type="button" class="btn btn-secondary" id="themeBtn" aria-pressed="true">
+      <svg class="icon" aria-hidden="true"><use href="#icon-theme"></use></svg>
+      <span id="themeLabel">Light theme</span>
+    </button>
+  </div>
+</header>
+
+<main class="app-shell">
+  <section class="risk-hero" aria-labelledby="riskHeading">
+    <div class="risk-copy">
+      <h2 id="riskHeading">Leak risk</h2>
+      <div class="risk-score-row">
+        <strong id="riskScore">0</strong>
+        <span id="riskBand" class="risk-band">Pending</span>
+      </div>
+      <div class="risk-track" aria-hidden="true"><div id="riskFill" class="risk-fill"></div></div>
+      <dl class="risk-facts">
+        <div><dt>Residual</dt><dd id="residualScore">0 / 100</dd></div>
+        <div><dt>Entities</dt><dd id="entityCount">0</dd></div>
+        <div><dt>Token delta</dt><dd id="tokenDelta">0</dd></div>
+      </dl>
+    </div>
+    <div class="pipeline-card" role="group" aria-label="Three stage local vault pipeline">
+      <svg class="pipeline-svg pipeline-desktop-svg" viewBox="0 0 760 178" role="img" aria-labelledby="pipelineTitle pipelineDesc">
+        <title id="pipelineTitle">Three stage local vault pipeline</title>
+        <desc id="pipelineDesc">Raw prompt stays local, a scrubbed prompt is safe for a cloud LLM, and the answer is rehydrated locally.</desc>
+        <defs>
+          <marker id="arrowHead" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+            <path d="M0 0 10 5 0 10Z" class="pipeline-arrow-head"></path>
+          </marker>
+        </defs>
+        <rect x="18" y="34" width="184" height="104" rx="18" class="pipeline-node pipeline-node-local" tabindex="0">
+          <title>Raw prompt remains on this device before scrubbing.</title>
+        </rect>
+        <rect x="288" y="34" width="184" height="104" rx="18" class="pipeline-node pipeline-node-cloud" tabindex="0">
+          <title>Only the scrubbed prompt is intended for a cloud LLM.</title>
+        </rect>
+        <rect x="558" y="34" width="184" height="104" rx="18" class="pipeline-node pipeline-node-local" tabindex="0">
+          <title>Vault placeholders are restored locally after the answer returns.</title>
+        </rect>
+        <path d="M210 86h62" class="pipeline-arrow" marker-end="url(#arrowHead)"></path>
+        <path d="M480 86h62" class="pipeline-arrow" marker-end="url(#arrowHead)"></path>
+        <text x="110" y="72" text-anchor="middle" class="pipeline-stage">Raw Prompt</text>
+        <text x="110" y="98" text-anchor="middle" class="pipeline-note">Local</text>
+        <text x="380" y="72" text-anchor="middle" class="pipeline-stage">Scrubbed Prompt</text>
+        <text x="380" y="98" text-anchor="middle" class="pipeline-note">Safe for Cloud LLM</text>
+        <text x="650" y="72" text-anchor="middle" class="pipeline-stage">Re-Hydrated Answer</text>
+        <text x="650" y="98" text-anchor="middle" class="pipeline-note">Local</text>
+        <text x="241" y="70" text-anchor="middle" class="pipeline-step">pseudonymize</text>
+        <text x="511" y="70" text-anchor="middle" class="pipeline-step">restore</text>
+      </svg>
+      <svg class="pipeline-svg pipeline-mobile-svg" viewBox="0 0 390 326" role="img" aria-labelledby="pipelineMobileTitle pipelineMobileDesc">
+        <title id="pipelineMobileTitle">Three stage local vault pipeline</title>
+        <desc id="pipelineMobileDesc">Raw prompt stays local, a scrubbed prompt is safe for a cloud LLM, and the answer is rehydrated locally.</desc>
+        <defs>
+          <marker id="arrowHeadVertical" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+            <path d="M0 0 10 5 0 10Z" class="pipeline-arrow-head"></path>
+          </marker>
+        </defs>
+        <rect x="30" y="8" width="330" height="72" rx="18" class="pipeline-node pipeline-node-local" tabindex="0">
+          <title>Raw prompt remains on this device before scrubbing.</title>
+        </rect>
+        <rect x="30" y="124" width="330" height="72" rx="18" class="pipeline-node pipeline-node-cloud" tabindex="0">
+          <title>Only the scrubbed prompt is intended for a cloud LLM.</title>
+        </rect>
+        <rect x="30" y="240" width="330" height="72" rx="18" class="pipeline-node pipeline-node-local" tabindex="0">
+          <title>Vault placeholders are restored locally after the answer returns.</title>
+        </rect>
+        <path d="M195 84v28" class="pipeline-arrow" marker-end="url(#arrowHeadVertical)"></path>
+        <path d="M195 200v28" class="pipeline-arrow" marker-end="url(#arrowHeadVertical)"></path>
+        <text x="195" y="41" text-anchor="middle" class="pipeline-stage">Raw Prompt</text>
+        <text x="195" y="64" text-anchor="middle" class="pipeline-note">Local</text>
+        <text x="195" y="157" text-anchor="middle" class="pipeline-stage">Scrubbed Prompt</text>
+        <text x="195" y="180" text-anchor="middle" class="pipeline-note">Safe for Cloud LLM</text>
+        <text x="195" y="273" text-anchor="middle" class="pipeline-stage">Re-Hydrated Answer</text>
+        <text x="195" y="296" text-anchor="middle" class="pipeline-note">Local</text>
+        <text x="210" y="103" class="pipeline-step">pseudonymize</text>
+        <text x="210" y="219" class="pipeline-step">restore</text>
+      </svg>
+    </div>
+  </section>
+
+  <div class="workspace-grid">
+    <section class="panel input-panel" aria-labelledby="inputHeading">
+      <div class="panel-heading-row">
+        <h2 id="inputHeading">Prompt input</h2>
+        <button type="button" class="btn btn-primary" id="scanBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-scan"></use></svg>
+          Scrub prompt
+        </button>
+      </div>
+
+      <div class="starter-row">
+        <label for="starterSelect">Starter document</label>
+        <div class="starter-controls">
+          <select id="starterSelect"></select>
+          <button type="button" class="btn btn-secondary" id="loadStarterBtn">Load</button>
+        </div>
+      </div>
+
+      <label class="field-block" for="rawInput">
+        <span>Raw prompt</span>
+        <textarea id="rawInput" rows="16" spellcheck="false" placeholder="Paste the prompt that should be scrubbed before it reaches a cloud LLM."></textarea>
+      </label>
+
+      <div class="input-meta">
+        <span id="inputStats">0 characters</span>
+        <label class="check-inline" for="rememberRawInput">
+          <input type="checkbox" id="rememberRawInput" checked>
+          <span>Autosave raw prompt in this browser</span>
+        </label>
+      </div>
+
+      <details class="policy-details" open>
+        <summary>Detector policy</summary>
+        <div class="mode-picker" role="radiogroup" aria-label="Redaction mode">
+          <label><input type="radio" name="mode" value="pseudonymize" checked><span>Pseudonymize</span></label>
+          <label><input type="radio" name="mode" value="mask"><span>Mask</span></label>
+          <label><input type="radio" name="mode" value="redact"><span>Redact</span></label>
+        </div>
+        <div class="detector-grid" id="detectorGrid"></div>
+        <label class="field-block custom-terms" for="customTermsInput">
+          <span>Custom sensitive terms</span>
+          <textarea id="customTermsInput" rows="4" spellcheck="false" placeholder="One per line. Literal by default. Use regex:pattern or /pattern/i for a regular expression."></textarea>
+        </label>
+        <div class="policy-warnings" id="policyWarnings" role="status" aria-live="polite"></div>
+      </details>
+    </section>
+
+    <aside class="panel exposure-panel" aria-labelledby="exposureHeading">
+      <div class="panel-heading-row">
+        <h2 id="exposureHeading">Exposure chart</h2>
+        <span class="count-pill" id="categoryTotal">0</span>
+      </div>
+      <div class="chart-wrap" id="categoryChart"></div>
+      <div class="framework-badges" id="frameworkBadges" aria-label="Compliance framework exposure"></div>
+    </aside>
+
+    <section class="panel split-panel" aria-labelledby="splitHeading">
+      <div class="panel-heading-row">
+        <h2 id="splitHeading">Raw and scrubbed viewer</h2>
+        <div class="button-pair">
+          <button type="button" class="btn btn-small btn-quiet" id="copyScrubbedBtn">
+            <svg class="icon" aria-hidden="true"><use href="#icon-copy"></use></svg>
+            Copy scrubbed
+          </button>
+          <button type="button" class="btn btn-small btn-quiet" id="clearBtn">
+            <svg class="icon" aria-hidden="true"><use href="#icon-reset"></use></svg>
+            Clear
+          </button>
+        </div>
+      </div>
+      <div class="split-view">
+        <article class="pane" aria-labelledby="rawPaneHeading">
+          <h3 id="rawPaneHeading">Raw prompt</h3>
+          <pre class="highlight-pane" id="rawPane" tabindex="0"><code id="rawCode"></code></pre>
+        </article>
+        <article class="pane" aria-labelledby="scrubbedPaneHeading">
+          <h3 id="scrubbedPaneHeading">Scrubbed prompt</h3>
+          <pre class="highlight-pane" id="scrubbedPane" tabindex="0"><code id="scrubbedCode"></code></pre>
+        </article>
+      </div>
+      <div class="legend" aria-label="Highlight legend">
+        <span><i class="swatch swatch-secret"></i> secrets and financial</span>
+        <span><i class="swatch swatch-identity"></i> direct identifiers</span>
+        <span><i class="swatch swatch-token"></i> replacement</span>
+      </div>
+    </section>
+
+    <section class="panel ledger-panel" aria-labelledby="ledgerHeading">
+      <div class="panel-heading-row">
+        <h2 id="ledgerHeading">Entity ledger</h2>
+        <span class="count-pill" id="ledgerCount">0</span>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>ID</th><th>Category</th><th>Token</th><th>Frameworks</th><th>Safe preview</th><th>Fingerprint</th></tr>
+          </thead>
+          <tbody id="ledgerBody"></tbody>
+        </table>
+        <div class="empty-state" id="ledgerEmpty">No entities detected in the current prompt.</div>
+      </div>
+    </section>
+
+    <section class="panel rehydrate-panel" aria-labelledby="rehydrateHeading">
+      <div class="panel-heading-row">
+        <h2 id="rehydrateHeading">Rehydration tester</h2>
+        <button type="button" class="btn btn-primary" id="rehydrateBtn">Rehydrate locally</button>
+      </div>
+      <label class="field-block" for="rehydrateInput">
+        <span>LLM response containing placeholders</span>
+        <textarea id="rehydrateInput" rows="7" spellcheck="false" placeholder="Paste a response such as: Please confirm the refund for [EMAIL_1] on card [CARD_1]."></textarea>
+      </label>
+      <div class="rehydrate-output-row">
+        <pre class="rehydrate-output" id="rehydrateOutput" tabindex="0"></pre>
+        <div class="unknown-box" id="unknownBox">
+          <strong>Unknown placeholders</strong>
+          <ul id="unknownList"><li>Not run yet</li></ul>
+        </div>
+      </div>
+      <div class="vault-actions">
+        <span id="vaultStatus">Vault entries: 0</span>
+        <button type="button" class="btn btn-small btn-secondary" id="resetVaultBtn">Reset vault</button>
+      </div>
+    </section>
+
+    <section class="panel export-panel" aria-labelledby="exportHeading">
+      <h2 id="exportHeading">Exports and restore</h2>
+      <div class="export-grid">
+        <button type="button" class="btn btn-secondary" id="csvBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>
+          CSV ledger
+        </button>
+        <button type="button" class="btn btn-secondary" id="markdownBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>
+          Markdown brief
+        </button>
+        <button type="button" class="btn btn-secondary" id="policyBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>
+          Policy JSON
+        </button>
+        <button type="button" class="btn btn-secondary" id="safeVaultBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>
+          Safe vault audit
+        </button>
+        <button type="button" class="btn btn-danger" id="rawVaultBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg>
+          Raw vault export
+        </button>
+        <button type="button" class="btn btn-secondary" id="restoreVaultBtn">
+          <svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>
+          Restore raw vault
+        </button>
+        <input class="visually-hidden" type="file" id="restoreVaultInput" accept="application/json,.json" tabindex="-1" aria-hidden="true">
+      </div>
+      <p class="export-note" id="exportStatus">CSV and Markdown exports use safe masked values by default. Raw vault export is the only export that can restore rehydration.</p>
+    </section>
+
+    <section class="panel scope-panel" aria-labelledby="scopeHeading">
+      <h2 id="scopeHeading">Local privacy boundary</h2>
+      <p>Scanning, pseudonymization, exports, vault restore, and rehydration run in this browser. The app has no network service dependency, analytics, remote font, CDN asset, external image, or server-side vault.</p>
+      <p>The service worker is registered only on local HTTP or HTTPS. Opening this file directly still works without it.</p>
+      <p id="serviceWorkerStatus">Offline cache status: not registered.</p>
+    </section>
+  </div>
+</main>
+
+<script src="src/pii_engine.js" defer></script>
+<script src="src/app.js" defer></script>
+</body>
+</html>
