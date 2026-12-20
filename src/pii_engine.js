@@ -72,7 +72,7 @@
     }),
     API_KEY: Object.freeze({
       type: 'API_KEY',
-      label: 'API key or bearer secret',
+      label: 'API key, token, or password',
       tokenLabel: 'API_KEY',
       priority: 10,
       riskWeight: 30,
@@ -130,10 +130,28 @@
 
   const MODE_ORDER = Object.freeze(['pseudonymize', 'mask', 'redact']);
 
+  // Singular and plural names for reporting how many findings of each category remain. They never describe a value.
+  const CATEGORY_COUNT_LABELS = Object.freeze({
+    EMAIL: Object.freeze(['email address', 'email addresses']),
+    PHONE: Object.freeze(['phone number', 'phone numbers']),
+    SSN: Object.freeze(['Social Security number', 'Social Security numbers']),
+    CREDIT_CARD: Object.freeze(['payment card number', 'payment card numbers']),
+    API_KEY: Object.freeze(['API key, token, or password', 'API keys, tokens, or passwords']),
+    IPV4: Object.freeze(['IPv4 address', 'IPv4 addresses']),
+    DATE_OF_BIRTH: Object.freeze(['date of birth', 'dates of birth']),
+    IBAN: Object.freeze(['IBAN', 'IBANs']),
+    STREET_ADDRESS: Object.freeze(['street address', 'street addresses']),
+    PERSON_NAME: Object.freeze(['person name', 'person names']),
+    CUSTOM_TERMS: Object.freeze(['custom sensitive term', 'custom sensitive terms'])
+  });
+
+  // A scrub that still leaves a known pattern searches its text again, up to this many passes in all.
+  const MAX_SCRUB_PASSES = 3;
+
   const EMAIL_RE = /[A-Za-z0-9](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/g;
-  const NANP_PHONE_RE = /(?:\+?1[\s.-]?)?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}/g;
+  const NANP_PHONE_RE = /(?:\+?1[\s/.-]?)?(?:\([2-9]\d{2}\)[\s/.-]?|[2-9]\d{2}[\s/.-])\d{3}[\s/.-]\d{4}/g;
   const COMPACT_NANP_PHONE_RE = /(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})[ .-]?[2-9]\d{2}[ .-]?\d{4}/g;
-  const INTERNATIONAL_PHONE_RE = /\+\d{1,3}(?:[\s.-]\d{1,4}){2,5}/g;
+  const INTERNATIONAL_PHONE_RE = /\+\d{1,3}(?:[\s.-]\d{1,8}){2,5}/g;
   const E164_PHONE_RE = /\+\d{8,15}/g;
   const SSN_RE = /\d{3}-\d{2}-\d{4}/g;
   const LOOSE_SSN_RE = /\d{3}[ .-]?\d{2}[ .-]?\d{4}/g;
@@ -142,8 +160,167 @@
   const IPV4_RE = /\d{1,3}(?:\.\d{1,3}){3}/g;
   const IBAN_COMPACT_RE = /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/gi;
   const IBAN_SPACED_RE = /\b[A-Z]{2}\d{2}(?:\s[A-Z0-9]{4}){2,7}(?:\s[A-Z0-9]{1,4})?\b/gi;
-  const DOB_DATE_RE = /\b(?:\d{1,2}[/-]\d{1,2}[/-](?:\d{2}|\d{4})|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},\s*\d{4}|\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{4}|\d{4}-\d{1,2}-\d{1,2})\b/gi;
-  const STREET_ADDRESS_RE = /\b\d{1,6}\s+(?:[A-Za-z0-9][A-Za-z0-9.'-]*\s+){1,4}(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|Lane|Ln|Way)\b(?:\s*,?\s*(?:Apt|Apartment|Unit|Suite|Ste|#)\s*[A-Za-z0-9-]+)?(?:\s*,\s*[A-Za-z][A-Za-z .'-]{1,40})?(?:\s*,\s*[A-Z]{2})?(?:\s+\d{5}(?:-\d{4})?)?/gi;
+  const MONTH_SOURCE = '(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)';
+  const DOB_DATE_RE = new RegExp(
+    '\\b(?:\\d{1,2}[./-]\\d{1,2}[./-](?:\\d{2}|\\d{4})|' +
+    `${MONTH_SOURCE}\\s+\\d{1,2},\\s*\\d{4}|\\d{1,2}\\s+${MONTH_SOURCE}\\s+\\d{4}|` +
+    `\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}|\\d{1,2}-${MONTH_SOURCE}\\.?-(?:\\d{2}|\\d{4}))\\b`,
+    'gi'
+  );
+
+  // A street address is a house number, up to four name words, and a suffix. The unit, city, state, and ZIP that
+  // follow are added one piece at a time, and a piece is never allowed to run past the end of its sentence.
+  const STREET_SUFFIXES = Object.freeze([
+    'Street', 'St', 'Avenue', 'Ave', 'Boulevard', 'Blvd', 'Road', 'Rd', 'Drive', 'Dr', 'Lane', 'Ln', 'Way',
+    'Terrace', 'Terr', 'Place', 'Pl', 'Circle', 'Cir', 'Court', 'Ct', 'Highway', 'Hwy', 'Parkway', 'Pkwy',
+    'Plaza', 'Square', 'Sq', 'Park', 'Alley', 'Trail', 'Trl', 'Ridge', 'Grove', 'View', 'Hollow'
+  ]);
+  // These also end ordinary phrases such as "3 event loop", so they count only when a unit, city, state, or ZIP follows.
+  const STREET_TAIL_SUFFIXES = Object.freeze(['loop', 'path', 'run', 'walk', 'point', 'row', 'crossing', 'landing']);
+  const STREET_UNIT_WORDS = Object.freeze([
+    'Apartment', 'Apt', 'Unit', 'Suite', 'Ste', 'Floor', 'Fl', 'Room', 'Rm', 'Building', 'Bldg', 'Flat', 'Lot'
+  ]);
+  // Words that join a number to a place-like word in ordinary speech, such as "3 miles down the road".
+  const STREET_NAME_STOP_WORDS = Object.freeze((
+    'a an the and or but nor so yet for of to in on at by from with without into onto upon over under after before since ' +
+    'until than then as if when while where which that this these those is are was were be been being am has have had do ' +
+    'does did can could will would shall should may might must not no it its they them we you he she his her ours theirs ' +
+    'yours my mine me us him i near off out up down through across along around behind beyond between beside against ' +
+    'toward towards via per about above below ' +
+    'mile miles km kms kilometer kilometers kilometre kilometres meter meters metre metres foot feet inch inches yard ' +
+    'yards wheel wheels lane lanes point points step steps star stars tier tiers man men woman women person people ' +
+    'player players hour hours hr hrs day days week weeks month months year years minute minutes min sec byte bytes ' +
+    'bit bits core cores thread threads user users node nodes port ports seat seats page pages chapter chapters ' +
+    'section sections part parts item items entry entries record records field fields unit units package packages ' +
+    'module modules class classes file files line lines row rows column columns figure figures table tables percent ' +
+    'percentage degree degrees liter liters litre litres gallon gallons pound pounds lb lbs kg gram grams ounce ounces'
+  ).split(' '));
+  const US_STATE_CODES = Object.freeze([
+    'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'DC', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA', 'KS', 'KY', 'LA',
+    'ME', 'MD', 'MA', 'MI', 'MN', 'MS', 'MO', 'MT', 'NE', 'NV', 'NH', 'NJ', 'NM', 'NY', 'NC', 'ND', 'OH', 'OK', 'OR',
+    'PA', 'RI', 'SC', 'SD', 'TN', 'TX', 'UT', 'VT', 'VA', 'WA', 'WV', 'WI', 'WY', 'PR', 'GU', 'VI'
+  ]);
+  const US_STATE_NAMES = Object.freeze([
+    'Alabama', 'Alaska', 'Arizona', 'Arkansas', 'California', 'Colorado', 'Connecticut', 'Delaware', 'Florida',
+    'Georgia', 'Hawaii', 'Idaho', 'Illinois', 'Indiana', 'Iowa', 'Kansas', 'Kentucky', 'Louisiana', 'Maine',
+    'Maryland', 'Massachusetts', 'Michigan', 'Minnesota', 'Mississippi', 'Missouri', 'Montana', 'Nebraska', 'Nevada',
+    'New Hampshire', 'New Jersey', 'New Mexico', 'New York', 'North Carolina', 'North Dakota', 'Ohio', 'Oklahoma',
+    'Oregon', 'Pennsylvania', 'Rhode Island', 'South Carolina', 'South Dakota', 'Tennessee', 'Texas', 'Utah',
+    'Vermont', 'Virginia', 'Washington', 'West Virginia', 'Wisconsin', 'Wyoming', 'District of Columbia',
+    'Puerto Rico', 'Guam', 'Virgin Islands'
+  ]);
+  const CITY_PARTICLES = new Set([
+    'de', 'del', 'della', 'da', 'di', 'du', 'd', 'l', 'la', 'le', 'los', 'las', 'dos', 'das', 'do', 'van', 'von',
+    'der', 'den', 'el', 'al', 'bin', 'ibn', 'mac', 'mc', 'ter'
+  ]);
+  const CITY_ABBREVIATION = '(?:st|mt|ft|ste)\\.[ \\t]+';
+
+  function longestFirst(words) {
+    return words.slice().sort((a, b) => b.length - a.length).join('|');
+  }
+
+  const STREET_NAME_WORD = `(?!(?:${longestFirst(STREET_NAME_STOP_WORDS)})(?![\\p{L}\\p{N}]))(?:[\\p{L}][\\p{L}\\p{N}'\\u2019-]*|(?:st|mt|ft|no|[nsew]|jr|sr|dr|mr|mrs|ms)\\.|\\d{1,3}(?:st|nd|rd|th))`;
+  const STREET_UNIT = `(?:${longestFirst(STREET_UNIT_WORDS)}|#)`;
+  const STREET_UNIT_VALUE = '[\\p{L}\\p{N}]+(?:-[\\p{L}\\p{N}]+)*';
+  const STREET_CORE_RE = new RegExp(
+    `(?:${STREET_UNIT}[ \\t]*\\.?[ \\t]*#?[ \\t]*${STREET_UNIT_VALUE}[ \\t]*,?[ \\t]*)?` +
+    `\\b\\d{1,6}[\\p{L}]?(?:[ \\t]+\\d{1,3}/\\d{1,3})?[ \\t]+(?:${STREET_NAME_WORD}[ \\t]+){1,4}` +
+    `((?:${longestFirst(STREET_SUFFIXES.concat(STREET_TAIL_SUFFIXES))}))(?![\\p{L}\\p{N}])`,
+    'giu'
+  );
+
+  const CITY_WORD = `(?=[\\p{L}][\\p{L}'\\u2019-])[\\p{L}]+(?:[-'\\u2019][\\p{L}]+)*`;
+  const CITY_RUN = `${CITY_WORD}(?:[ \\t]+${CITY_WORD}){0,3}`;
+  const US_STATE = `(?:${longestFirst(US_STATE_CODES)}|${longestFirst(US_STATE_NAMES)}|D\\.C\\.|D\\.?C\\.?)(?![\\p{L}])`;
+  const STREET_LEAD = '[ \\t]*,?[ \\t]*';
+  // Each pattern is sticky: it is tried at the exact point where the previous piece ended.
+  const STREET_TAIL = Object.freeze({
+    directional: new RegExp('[ \\t]+(?:NE|NW|SE|SW|[NSEW]|North|South|East|West)(?![\\p{L}])', 'yu'),
+    unit: new RegExp(`[ \\t]*(?:\\.,|,|\\.)?[ \\t]*${STREET_UNIT}[ \\t]*\\.?[ \\t]*#?[ \\t]*${STREET_UNIT_VALUE}(?![\\p{L}\\p{N}-])`, 'iyu'),
+    commaCity: new RegExp(`(?:[ \\t]*\\.)?[ \\t]*,[ \\t]*(?:${CITY_ABBREVIATION})?${CITY_RUN}`, 'iyu'),
+    spacedCity: new RegExp(`[ \\t]+${CITY_RUN}`, 'iyu'),
+    lineCity: new RegExp(`[ \\t]*\\r?\\n[ \\t]*${CITY_RUN}`, 'iyu'),
+    cityWord: new RegExp(`${CITY_WORD}(?![\\p{L}])`, 'iyu'),
+    cityAbbreviation: new RegExp(CITY_ABBREVIATION, 'iyu'),
+    cityGap: new RegExp('[ \\t]+', 'y'),
+    stateUpper: new RegExp(`${STREET_LEAD}${US_STATE}`, 'yu'),
+    stateLower: new RegExp(`[ \\t]*,?[ \\t]*(?:${longestFirst(US_STATE_CODES)})(?![\\p{L}])(?=[ \\t]+\\d{5}(?![\\p{N}]))`, 'iyu'),
+    stateName: new RegExp(`[ \\t]*,?[ \\t]*(?:${longestFirst(US_STATE_NAMES)})(?![\\p{L}])`, 'iyu'),
+    zip: new RegExp('(?:[ \\t]+|,[ \\t]*)\\d{5}(?:-\\d{4})?(?![\\p{L}\\p{N}])', 'yu'),
+    country: new RegExp('[ \\t]*,?[ \\t]*(?:USA|U\\.S\\.A\\.|United States(?: of America)?)(?![\\p{L}])', 'yu')
+  });
+
+  function matchAt(pattern, text, index) {
+    pattern.lastIndex = index;
+    return pattern.exec(text);
+  }
+
+  function isTitleWord(word) {
+    if (/^\p{Lu}/u.test(word)) return true;
+    return /^\p{L}+[-'\u2019]/u.test(word) && CITY_PARTICLES.has(word.split(/[-'\u2019]/)[0].toLowerCase());
+  }
+
+  // Walks matched city text word by word, so every shorter candidate has an exact end offset.
+  function cityWords(matched) {
+    const rest = matched.replace(/^[\t\r\n .,]+/, '');
+    let cursor = matched.length - rest.length;
+    const words = [];
+    const ends = [];
+    const abbreviation = matchAt(STREET_TAIL.cityAbbreviation, matched, cursor);
+    if (abbreviation) cursor += abbreviation[0].length;
+    for (let guard = 0; guard < 5; guard += 1) {
+      const word = matchAt(STREET_TAIL.cityWord, matched, cursor);
+      if (!word) break;
+      cursor += word[0].length;
+      words.push(word[0]);
+      ends.push(cursor);
+      const gap = matchAt(STREET_TAIL.cityGap, matched, cursor);
+      if (!gap) break;
+      cursor += gap[0].length;
+    }
+    return { words, ends };
+  }
+
+  function stateOrZipFollows(text, index) {
+    return ['stateUpper', 'stateLower', 'stateName', 'zip'].some((name) => matchAt(STREET_TAIL[name], text, index) !== null);
+  }
+
+  // Returns where the address ends and whether a unit, city, state, or ZIP was found after the street itself.
+  function streetTail(text, coreEnd) {
+    let end = coreEnd;
+    let hasTail = false;
+    const take = (step) => {
+      if (!step) return;
+      end += step[0].length;
+      hasTail = true;
+    };
+
+    const directional = matchAt(STREET_TAIL.directional, text, end);
+    if (directional) end += directional[0].length;
+    take(matchAt(STREET_TAIL.unit, text, end));
+
+    // A city after a comma is taken when its words are capitalised. Without a comma, or in lower case, a city is
+    // taken only when a state or ZIP follows, which is what keeps ordinary words from being read as a city.
+    const commaCity = matchAt(STREET_TAIL.commaCity, text, end);
+    const otherCity = commaCity ? null : (matchAt(STREET_TAIL.spacedCity, text, end) || matchAt(STREET_TAIL.lineCity, text, end));
+    const city = commaCity || otherCity;
+    if (city) {
+      const walk = cityWords(city[0]);
+      for (let count = walk.words.length; count >= 1; count -= 1) {
+        const candidateEnd = end + walk.ends[count - 1];
+        if ((commaCity && walk.words.slice(0, count).every(isTitleWord)) || stateOrZipFollows(text, candidateEnd)) {
+          end = candidateEnd;
+          hasTail = true;
+          break;
+        }
+      }
+    }
+
+    take(matchAt(STREET_TAIL.stateUpper, text, end) || matchAt(STREET_TAIL.stateLower, text, end) || matchAt(STREET_TAIL.stateName, text, end));
+    take(matchAt(STREET_TAIL.zip, text, end));
+    take(matchAt(STREET_TAIL.country, text, end));
+    return { end, hasTail };
+  }
 
   const API_KEY_PATTERNS = Object.freeze([
     Object.freeze({ kind: 'OpenAI-style key', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g }),
@@ -155,8 +332,46 @@
     Object.freeze({ kind: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35,}/g }),
     Object.freeze({ kind: 'Stripe live secret key', re: /\bsk_live_[A-Za-z0-9]{16,}\b/g }),
     Object.freeze({ kind: 'JWT', re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g }),
-    Object.freeze({ kind: 'Bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}\b/g })
+    Object.freeze({ kind: 'Bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}\b/g }),
+    Object.freeze({ kind: 'Google OAuth client secret', re: /\bGOCSPX-[A-Za-z0-9_-]{18,}/g }),
+    Object.freeze({ kind: 'npm access token', re: /\bnpm_[A-Za-z0-9]{36}\b/g }),
+    Object.freeze({ kind: 'SendGrid API key', re: /\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b/g }),
+    Object.freeze({ kind: 'Slack webhook URL', re: /\bhooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]{16,}/g }),
+    Object.freeze({ kind: 'URL with embedded credentials', re: /[A-Za-z][A-Za-z0-9+.-]{1,31}:\/\/[^\s:/"'<>]+:[^\s@/"'<>]+@[A-Za-z0-9.-]+/g })
   ]);
+
+  // Labels whose value is a secret. A label is matched wherever it ends, so "DB_PASSWORD" and "userPassword" both
+  // count. Each pattern ends with its value, either quoted or bare, and only the value is reported, so the label
+  // stays in the scrubbed prompt and the surrounding file or sentence still reads correctly.
+  const LABELLED_PATTERNS = Object.freeze([
+    Object.freeze({
+      kind: 'AWS secret access key',
+      minimum: 40,
+      strict: false,
+      re: /\baws_secret_access_key["']?[ \t]*([:=])[ \t]*(?:"([A-Za-z0-9/+=]{40})"|'([A-Za-z0-9/+=]{40})'|([A-Za-z0-9/+=]{40})(?![A-Za-z0-9/+=]))/gi
+    }),
+    Object.freeze({
+      kind: 'Labelled password',
+      minimum: 6,
+      strict: false,
+      re: /(?:password|passwd|pwd)\b["']?[ \t]*([:=])[ \t]*(?:"([^"\r\n]{6,256})"|'([^'\r\n]{6,256})'|([^\s"',;:<>()[\]{}\\|`^]{6,256}))/gi
+    }),
+    Object.freeze({
+      kind: 'Labelled secret',
+      minimum: 16,
+      strict: true,
+      re: /(?:api[_-]?key|api[_-]?secret|(?:client|oauth|signing|shared|jwt|consumer|webhook)[_-]?secret|secret[_-]?key|(?:access|auth|session|refresh)[_-]?token|token|private[_-]?key|account[_-]?key|encryption[_-]?key|master[_-]?key)\b["']?[ \t]*([:=])[ \t]*(?:"([^"\r\n]{16,512})"|'([^'\r\n]{16,512})'|([^\s"',;:<>()[\]{}\\|`^]{16,512}))/gi
+    })
+  ]);
+  // Values that name a placeholder, a status, or a line of code are not secrets.
+  const SECRET_PLACEHOLDER_RE = /^(?:\*{3,}|[xX]{4,}|-{3,}|\.{3})|(?:^|[_-])(?:your|here|placeholder|replace|insert|sample|dummy|example)(?:$|[_-])/i;
+  const SECRET_STATUS_RE = /^(?:your|password|passwd|pwd|incorrect|invalid|expired|required|missing|unknown|disabled|locked|wrong|failed|failure|mismatch|changed|reset|sent|accepted|rejected|blocked|attempt|attempts|null|none|nil|undefined|true|false|yes|no)$/i;
+  const SECRET_REFERENCE_RE = /^(?:[A-Za-z_][\w$]*(?:\.[\w$]+)+(?:\(\))?|[A-Za-z_][\w$]*\(\)?|\$[\w({].*)$/;
+  const PRIVATE_KEY_HEADER_RE = /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
+  const PRIVATE_KEY_END_RE = /-----END (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----/g;
+  const PRIVATE_KEY_LINE_RE = /^[ \t]*[A-Za-z0-9/+=]{16,80}[ \t]*$/;
+  // A key block is never longer than this, so an END line further away belongs to some other block.
+  const PRIVATE_KEY_BLOCK_LIMIT = 65536;
 
   const IBAN_COUNTRY_LENGTHS = Object.freeze({
     AD: 24, AE: 23, AL: 28, AT: 20, AZ: 28, BA: 20, BE: 16, BG: 22, BH: 22,
@@ -272,16 +487,25 @@
     return !/^(?:[A-Za-z0-9_]|[.-]\d)/.test(after);
   }
 
+  // A number written as the value of an order, invoice, tracking number, or similar reference is an identifier.
+  const PHONE_REFERENCE_LABEL_RE = /\b(?:order|invoice|tracking|reference|ref|ticket|case|claim|policy|prescription|reservation|booking|confirmation|transaction|purchase|shipment|waybill|serial|vin|imei|isbn|sku|upc|asin|batch|lot|model|version|build|hash|uuid|guid|account|member|loyalty|coupon|promo|voucher|application|petition|report|incident|asset|badge|agreement|contract|renewal|subscription)(?:[ \t]*(?:id|no|number|num|#))?[ \t]*[:=]?[ \t]*$/i;
+
+  function followsReferenceLabel(text, start) {
+    return PHONE_REFERENCE_LABEL_RE.test(text.slice(Math.max(0, start - 48), start));
+  }
+
   function detectPhones(text) {
     const found = [];
     found.push(...collectRegex(text, NANP_PHONE_RE, 'PHONE', (source, start, end, value) => {
       if (!hasAlphaNumericBoundary(source, start, end)) return false;
+      if (!value.startsWith('+') && followsReferenceLabel(source, start)) return false;
       const digits = digitCount(value);
       if (digits === 10) return true;
       return digits === 11 && value.replace(/\D/g, '').startsWith('1');
     }, () => ({ format: 'North American' })));
 
-    found.push(...collectRegex(text, COMPACT_NANP_PHONE_RE, 'PHONE', (source, start, end) => {
+    found.push(...collectRegex(text, COMPACT_NANP_PHONE_RE, 'PHONE', (source, start, end, value) => {
+      if (!value.startsWith('+') && followsReferenceLabel(source, start)) return false;
       return hasPhoneBoundary(source, start, end);
     }, () => ({ format: 'North American' })));
 
@@ -375,14 +599,105 @@
         return hasAlphaNumericBoundary(source, start, end);
       }, () => ({ keyKind: item.kind })));
     }
+    found.push(...detectPrivateKeys(text));
+    found.push(...detectLabelledSecrets(text));
     return found;
   }
+
+  // A private key is reported as one block, from its BEGIN line to its END line. A block that was cut off before
+  // its END line still covers the base64 lines that follow the BEGIN line.
+  function detectPrivateKeys(text) {
+    const found = [];
+    // The END lines are collected once, so each BEGIN line is closed by the next END line after it.
+    const closings = [];
+    PRIVATE_KEY_END_RE.lastIndex = 0;
+    let closing;
+    while ((closing = PRIVATE_KEY_END_RE.exec(text)) !== null) closings.push({ index: closing.index, end: closing.index + closing[0].length });
+    let nextClosing = 0;
+
+    PRIVATE_KEY_HEADER_RE.lastIndex = 0;
+    let header;
+    while ((header = PRIVATE_KEY_HEADER_RE.exec(text)) !== null) {
+      const start = header.index;
+      let end = start + header[0].length;
+      while (nextClosing < closings.length && closings[nextClosing].index < end) nextClosing += 1;
+      const match = closings[nextClosing];
+      if (match && match.index - end <= PRIVATE_KEY_BLOCK_LIMIT) {
+        end = match.end;
+        nextClosing += 1;
+      } else {
+        // Cover the short base64 lines that follow a BEGIN line whose END line is missing. Only the next line is
+        // read at each step, so a long prompt costs no more than its length.
+        let lineEnd = text.indexOf('\n', end);
+        while (lineEnd !== -1) {
+          const nextLineEnd = text.indexOf('\n', lineEnd + 1);
+          const line = text.slice(lineEnd + 1, nextLineEnd === -1 ? text.length : nextLineEnd);
+          if (!PRIVATE_KEY_LINE_RE.test(line.replace(/\r$/, ''))) break;
+          end = nextLineEnd === -1 ? text.length : nextLineEnd;
+          lineEnd = nextLineEnd;
+        }
+      }
+      found.push({ type: 'API_KEY', start, end, value: text.slice(start, end), details: { keyKind: 'Private key' } });
+      PRIVATE_KEY_HEADER_RE.lastIndex = end;
+    }
+    return found;
+  }
+
+  // Returns the value of a labelled match, or null when that value is a placeholder, a status, or a line of code.
+  // A bare value that is written only in letters is accepted for a password after "=" or in mixed case, because a
+  // passphrase can be plain words, and for any other secret only when it also has a digit or a symbol.
+  function labelledValue(match, text, item) {
+    const quoted = Boolean(match[2] || match[3]);
+    const value = match[2] || match[3] || match[4];
+    if (!value || value.length < item.minimum) return null;
+    if (SECRET_PLACEHOLDER_RE.test(value) || SECRET_STATUS_RE.test(value) || SECRET_REFERENCE_RE.test(value)) return null;
+    if (!quoted) {
+      const after = text.charAt(match.index + match[0].length);
+      if (after === '(' || after === '[') return null;
+      const digitOrSymbol = /[\d_@#$%&+=?!,./-]/.test(value);
+      const mixedCase = /[a-z]/.test(value) && /[A-Z]/.test(value);
+      if (!digitOrSymbol && (item.strict || (match[1] === ':' && !mixedCase))) return null;
+    }
+    return { value, quoted };
+  }
+
+  function detectLabelledSecrets(text) {
+    const found = [];
+    for (const item of LABELLED_PATTERNS) {
+      item.re.lastIndex = 0;
+      let match;
+      while ((match = item.re.exec(text)) !== null) {
+        const labelled = labelledValue(match, text, item);
+        if (!labelled) continue;
+        const value = labelled.value;
+        const start = match.index + match[0].length - value.length - (labelled.quoted ? 1 : 0);
+        if (!hasAlphaNumericBoundary(text, start, start + value.length)) continue;
+        found.push({
+          type: 'API_KEY',
+          start,
+          end: start + value.length,
+          value,
+          details: { keyKind: item.kind, labelled: true }
+        });
+      }
+    }
+    return found;
+  }
+
+  // Zero-padded groups belong to version numbers such as 20.04, and so does a dotted number written right after a
+  // product name. Neither is read as an address unless the text labels it as one.
+  const IPV4_PRODUCT_PREFIX_RE = /\b(?:ubuntu|debian|fedora|centos|red hat|windows|macos|mac os|ios|android|chrome|chromium|firefox|edge|safari|node|python|java|kernel|openssl|nginx|apache|postgres|mysql|ruby|php|docker|kubernetes|git|npm)\s*[:=]?\s*$/i;
+  const IPV4_ADDRESS_LABEL_RE = /\b(?:ip|ipv4|host|hostname|addr|address|gateway|node|server|src|dst|source|destination|remote|local|client|peer|origin)\s*[:=]?\s*$/i;
 
   function detectIpv4(text) {
     return collectRegex(text, IPV4_RE, 'IPV4', (source, start, end, value) => {
       if (!hasIpBoundary(source, start, end)) return false;
       const prefix = source.slice(Math.max(0, start - 12), start);
+      const label = source.slice(Math.max(0, start - 32), start);
       if (/\b(?:version|v)\s*$/i.test(prefix)) return false;
+      if (IPV4_PRODUCT_PREFIX_RE.test(prefix)) return false;
+      const zeroPadded = value.split('.').some((part) => part.length > 1 && part.charAt(0) === '0');
+      if (zeroPadded && !IPV4_ADDRESS_LABEL_RE.test(label)) return false;
       return value.split('.').every((part) => {
         if (!/^\d{1,3}$/.test(part)) return false;
         const number = Number(part);
@@ -406,18 +721,25 @@
   }
 
   function parseDateCandidate(value) {
-    let match = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
+    let match = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/.exec(value);
     if (match) {
       return { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
     }
-    match = /^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})$/.exec(value);
+    match = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2}|\d{4})$/.exec(value);
     if (match) {
       let year = Number(match[3]);
       if (match[3].length === 2) year += year <= 29 ? 2000 : 1900;
       const first = Number(match[1]);
       const second = Number(match[2]);
+      // When only one reading puts the day first, as in 13/01/1990, that reading is used.
       const dayFirst = first > 12 && second <= 12;
       return { year, month: dayFirst ? second : first, day: dayFirst ? first : second };
+    }
+    match = new RegExp(`^(\\d{1,2})-(${MONTH_SOURCE})\\.?-(\\d{2}|\\d{4})$`).exec(value);
+    if (match) {
+      let year = Number(match[3]);
+      if (match[3].length === 2) year += year <= 29 ? 2000 : 1900;
+      return { year, month: MONTH_NAMES[match[2].toLowerCase()], day: Number(match[1]) };
     }
     match = /^([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})$/.exec(value);
     if (match) {
@@ -439,7 +761,7 @@
     const before = text.slice(Math.max(0, start - 72), start);
     const after = text.slice(end, Math.min(text.length, end + 56));
     const context = before + ' ' + after;
-    return /\b(?:dob|date of birth|birthdate|birth date|born)\b/i.test(context);
+    return /\b(?:dob|date of birth|birthdate|birth date|birthday|born)\b/i.test(context);
   }
 
   function detectDatesOfBirth(text) {
@@ -486,9 +808,17 @@
   }
 
   function detectStreetAddresses(text) {
-    return collectRegex(text, STREET_ADDRESS_RE, 'STREET_ADDRESS', (source, start, end) => {
-      return hasAlphaNumericBoundary(source, start, end);
-    });
+    const found = [];
+    STREET_CORE_RE.lastIndex = 0;
+    let match;
+    while ((match = STREET_CORE_RE.exec(text)) !== null) {
+      const start = match.index;
+      if (!hasAlphaNumericBoundary(text, start, start + match[0].length)) continue;
+      const tail = streetTail(text, start + match[0].length);
+      if (!tail.hasTail && STREET_TAIL_SUFFIXES.includes(match[1].toLowerCase())) continue;
+      found.push({ type: 'STREET_ADDRESS', start, end: tail.end, value: text.slice(start, tail.end) });
+    }
+    return found;
   }
 
   /*
@@ -564,7 +894,9 @@
   }
 
   const NOT_NAME_WORDS = wordSet('a the this that these those it its he she they we you your our their his her when while if after before because since then than and or but for from with without about yesterday today tomorrow tonight monday tuesday wednesday thursday friday saturday sunday january february march april june july august september october november december please also however can could would should what who whom why how where which there everyone everybody all folks world again advance sir madam friend friends colleagues hi hello hey dear thanks thank regards sincerely cheers mr mrs ms miss dr prof not none null unknown missing redacted provided same below above pending confidential phone email mail mobile cell fax address date dob ssn id number name initials card account order invoice ticket subject re fwd cc bcc status note notes summary reason message male female');
-  const ORGANIZATION_WORDS = wordSet('inc llc ltd corp corporation company co gmbh plc group holdings trading cooperative bank credit union university college school hospital clinic institute foundation association agency department dept office team support service services success care sales billing finance payroll operations marketing engineering security admin administrator help desk customer customers client clients patient patients user users employee employees member members guest manager management cloud api server database system systems platform software app portal dashboard guide policy plan report review request experience journey relations resources street avenue road lane drive boulevard city county state states');
+  const ORGANIZATION_WORDS = wordSet('inc llc ltd corp corporation company co gmbh plc group holdings trading cooperative bank credit union university college school hospital clinic institute foundation association agency department dept office team support service services success care sales billing finance payroll operations marketing engineering security admin administrator help desk customer customers client clients patient patients user users employee employees member members guest manager management cloud api server database system systems platform software app portal dashboard guide policy plan report review request experience journey relations resources street avenue road lane drive boulevard city county state states linux windows macos android ios enterprise solutions technologies systems networks industries ventures partners labs healthcare insurance airlines motors stores markets hotels resorts foods azure medical dental pharmacy laboratory logistics aerospace robotics analytics consulting investments brewing');
+  // Names of well known organisations whose words are also ordinary words or surnames.
+  const KNOWN_ORGANIZATION_PHRASES = Object.freeze(['red hat', 'blue cross', 'blue shield']);
   // Parts of a name that are also ordinary words are hidden only inside the full name, never on their own.
   const ORDINARY_NAME_WORDS = wordSet('will may mark grace hope faith joy rose bill art rich grant chase drew frank pat sue bob rob jack gene june april august page long price best young king white black brown green gray grey rice wood woods stone field fields brook banks day days case cook baker carter first new north south east west major general power powers love good wise small little short strong sharp bright rush street park parks church hill lake rivers early holiday summer winter english french call church ford chance early bond cash penny sunny van den der');
 
@@ -577,6 +909,8 @@
     const key = (word) => word.text.toLowerCase().replace(/['\u2019]s$/, '').replace(/\.$/, '');
 
     while (words.length > 0 && NOT_NAME_WORDS.has(key(words[0]))) words.shift();
+    const joined = words.map((word) => key(word)).join(' ');
+    if (KNOWN_ORGANIZATION_PHRASES.some((phrase) => joined === phrase || joined.startsWith(`${phrase} `))) return null;
     let min = cue.min;
     for (let index = 0; index < words.length; index += 1) {
       const organization = ORGANIZATION_WORDS.has(key(words[index]));
@@ -825,7 +1159,7 @@
       frameworks: meta.frameworks.slice(),
       riskWeight: meta.riskWeight,
       details: Object.assign({}, candidate.details || {}),
-      maskedValue: maskEntity(candidate.type, candidate.value),
+      maskedValue: maskedReplacement(candidate),
       context: contextFor(text, candidate.start, candidate.end)
     });
   }
@@ -963,6 +1297,7 @@
       if (/^sk-/.test(text)) return `sk-...${last4}`;
       if (/^ghp_/.test(text)) return `ghp_...${last4}`;
       if (/^eyJ/.test(text)) return `eyJ...${last4}`;
+      if (/^-----BEGIN /.test(text)) return '[MASKED:API_KEY]';
       return `[MASKED:API_KEY ${last4}]`;
     }
     if (type === 'IPV4') {
@@ -995,9 +1330,15 @@
     return `[REDACTED:${redactionLabel(finding.type)}${kind ? ` ${kind}` : ''}]`;
   }
 
+  // Mask mode keeps a partial value such as the last four digits, but no part of a labelled password or secret.
+  function maskedReplacement(finding) {
+    if (finding.type === 'API_KEY' && finding.details && finding.details.labelled) return '[MASKED:API_KEY]';
+    return maskEntity(finding.type, finding.value);
+  }
+
   function replacementFor(finding, mode, vault) {
     if (mode === 'redact') return `[REDACTED:${redactionLabel(finding.type)}]`;
-    if (mode === 'mask') return maskEntity(finding.type, finding.value);
+    if (mode === 'mask') return maskedReplacement(finding);
 
     const key = `${finding.type}\u0000${finding.value}`;
     let token = vault.keyToToken[key];
@@ -1009,16 +1350,68 @@
     return token;
   }
 
-  function replaceFindings(text, findings, replacementById) {
+  // Replaces each finding and records the output ranges that were not replaced in this pass. A range carries the
+  // position of its text in the text this pass read, which is the output of the pass before it, so mapRanges is
+  // needed to learn where that text lies in the original.
+  function applyReplacements(text, findings, replacementForItem) {
+    const ranges = [];
     let output = '';
     let cursor = 0;
+    const keepRange = (from, to) => {
+      if (to > from) ranges.push({ outStart: output.length - (to - from), outEnd: output.length, inputStart: from });
+    };
     for (const finding of findings) {
       output += text.slice(cursor, finding.start);
-      output += replacementById.get(finding.id) || finding.value;
+      keepRange(cursor, finding.start);
+      output += replacementForItem(finding);
       cursor = finding.end;
     }
     output += text.slice(cursor);
-    return output;
+    keepRange(cursor, text.length);
+    return { text: output, ranges };
+  }
+
+  // Takes the ranges of one pass's output back to the original text, using the ranges of the pass before it, so
+  // that a finding from any pass can be cut out of the original where it came from. A range can run across a
+  // replacement made by an earlier pass, because a finding can end exactly where that replacement begins. It is
+  // cut at each of those boundaries, and the replacement itself is left out.
+  function mapRanges(ranges, previous) {
+    const mapped = [];
+    let index = 0;
+    for (const range of ranges) {
+      const from = range.inputStart;
+      const to = from + (range.outEnd - range.outStart);
+      while (index < previous.length && previous[index].outEnd <= from) index += 1;
+      for (let cursor = index; cursor < previous.length && previous[cursor].outStart < to; cursor += 1) {
+        const earlier = previous[cursor];
+        const start = Math.max(from, earlier.outStart);
+        const end = Math.min(to, earlier.outEnd);
+        if (end > start) {
+          mapped.push({
+            outStart: range.outStart + (start - from),
+            outEnd: range.outStart + (end - from),
+            sourceStart: earlier.sourceStart + (start - earlier.outStart)
+          });
+        }
+      }
+    }
+    return mapped;
+  }
+
+  function describeCounts(counts) {
+    const parts = [];
+    for (const category of CATEGORY_ORDER) {
+      const count = counts[category] || 0;
+      if (count === 0) continue;
+      const labels = CATEGORY_COUNT_LABELS[category];
+      parts.push(`${count} ${count === 1 ? labels[0] : labels[1]}`);
+    }
+    return parts.join(', ');
+  }
+
+  function leftoverSummary(findings) {
+    const description = describeCounts(countCategories(findings));
+    return description ? `Left after scrubbing: ${description}.` : '';
   }
 
   function estimateTokens(text) {
@@ -1076,30 +1469,106 @@
   function scrub(input, options) {
     const text = asText(input);
     const policy = normalizePolicy(options);
-    const scanResult = scan(text, policy);
+    const firstScan = scan(text, policy);
     const vault = createVault(options && options.vault, policy.mode);
     vault.mode = policy.mode;
-    const replacementById = new Map();
 
-    for (const finding of scanResult.findings) {
-      replacementById.set(finding.id, replacementFor(finding, policy.mode, vault));
+    // Every accepted finding, in the coordinates of the original text, with the text put in its place.
+    const accepted = [];
+
+    // A span can be pending only while it lies in original text, so a replacement is never rescanned or rewritten.
+    let pending = firstScan.findings.map((finding) => ({
+      start: finding.start,
+      end: finding.end,
+      sourceStart: finding.start,
+      sourceEnd: finding.end,
+      type: finding.type,
+      details: finding.details
+    }));
+    // Each pass searches the text of the pass before it, in which every value found so far is written as a short
+    // token, whichever mode was chosen. The mode only decides how each value is written in the end, so all three
+    // modes find the same values. A masked or redacted value is often as long as the value itself, and a date that
+    // comes within range of its cue only once the text before it is shortened would otherwise be replaced in
+    // pseudonymize mode and left in clear text in the others. The search starts from the same restored vault in
+    // every mode, so a restored token is written the same way wherever it is used.
+    const searchVault = policy.mode === 'pseudonymize' ? vault : createVault(options && options.vault, 'pseudonymize');
+    let searched = text;
+    // The parts of the searched text that still hold original text, each with the position of that text in the
+    // original.
+    let ranges = [{ outStart: 0, outEnd: text.length, sourceStart: 0 }];
+    let pass = 0;
+
+    while (pending.length > 0) {
+      const result = applyReplacements(searched, pending, (item) => {
+        const candidate = {
+          type: item.type,
+          start: item.sourceStart,
+          end: item.sourceEnd,
+          value: text.slice(item.sourceStart, item.sourceEnd),
+          details: item.details
+        };
+        accepted.push(candidate);
+        return replacementFor(candidate, 'pseudonymize', searchVault);
+      });
+      searched = result.text;
+      pass += 1;
+      if (pass >= MAX_SCRUB_PASSES) break;
+      ranges = mapRanges(result.ranges, ranges);
+
+      // The scan of the searched text looks for anything the previous pass left behind. Findings and ranges are
+      // both in text order, so one pass over the ranges maps every finding that lies wholly inside original text
+      // and skips any that starts inside a replacement.
+      pending = [];
+      let rangeIndex = 0;
+      for (const finding of scan(searched, policy).findings) {
+        while (rangeIndex < ranges.length && ranges[rangeIndex].outEnd < finding.end) rangeIndex += 1;
+        const range = ranges[rangeIndex];
+        if (!range || finding.start < range.outStart) continue;
+        const sourceStart = range.sourceStart + (finding.start - range.outStart);
+        pending.push({
+          start: finding.start,
+          end: finding.end,
+          sourceStart,
+          sourceEnd: sourceStart + (finding.end - finding.start),
+          type: finding.type,
+          details: finding.details
+        });
+      }
     }
 
-    const scrubbedText = replaceFindings(text, scanResult.findings, replacementById);
-    const residualScan = scan(scrubbedText, policy);
-    const compliance = assessCompliance(text, scrubbedText, scanResult.findings, residualScan.findings);
+    const ordered = accepted.slice().sort((a, b) => a.start - b.start || a.end - b.end);
+    // Writes every value found in the form the chosen mode asks for. The spans do not overlap, so one pass over the
+    // original text builds the whole scrubbed prompt.
+    const replacements = new Map();
+    const output = applyReplacements(text, ordered, (candidate) => {
+      const replacement = replacementFor(candidate, policy.mode, vault);
+      replacements.set(candidate, replacement);
+      return replacement;
+    }).text;
+    // Whatever the chosen mode still leaves in the scrubbed prompt is reported, never rewritten.
+    const residualScan = scan(output, policy);
 
-    const findings = scanResult.findings.map((finding) => Object.freeze(Object.assign({}, finding, {
-      replacement: replacementById.get(finding.id),
-      token: policy.mode === 'pseudonymize' ? replacementById.get(finding.id) : null
-    })));
+    const findings = ordered.map((candidate, index) => Object.freeze(Object.assign(
+      {},
+      enrichFinding(candidate, index, text),
+      {
+        replacement: replacements.get(candidate),
+        token: policy.mode === 'pseudonymize' ? replacements.get(candidate) : null
+      }
+    )));
+
+    const compliance = assessCompliance(text, output, findings, residualScan.findings);
+    const warnings = [];
+    const leftover = leftoverSummary(residualScan.findings);
+    if (leftover) warnings.push(`${leftover} Review the scrubbed prompt before sending it.`);
+    warnings.push(...firstScan.warnings);
 
     return {
       mode: policy.mode,
       originalText: text,
-      scrubbedText,
+      scrubbedText: output,
       findings,
-      warnings: scanResult.warnings.slice(),
+      warnings,
       vault,
       compliance,
       policy: exportablePolicy(policy)
@@ -1124,29 +1593,38 @@
     const tokenToValue = Object.create(null);
     for (const entry of vault.entries) tokenToValue[entry.token] = entry.value;
 
-    const placeholderRe = /\[([A-Z][A-Z0-9_]*)_(\d{1,4})\]/g;
+    // A model may alter a placeholder, for example "[ssn_1]" or "[SSN_1 ]", so spacing inside the brackets and the
+    // letter case of the type are ignored when matching. What matches no vault entry is reported as unknown.
+    const placeholderRe = /\[[ \t]*([A-Za-z][A-Za-z0-9_]*)[ \t]*_[ \t]*(\d{1,4})[ \t]*\]/g;
     const unknownMap = new Map();
     const restoredTokens = [];
+    const alteredPlaceholders = [];
     let restoredCount = 0;
+    let alteredCount = 0;
     let output = '';
     let cursor = 0;
     let match;
 
     while ((match = placeholderRe.exec(text)) !== null) {
-      const token = match[0];
+      const asWritten = match[0];
+      const token = `[${match[1].toUpperCase()}_${Number(match[2])}]`;
       output += text.slice(cursor, match.index);
       if (Object.prototype.hasOwnProperty.call(tokenToValue, token)) {
         output += tokenToValue[token];
         restoredCount += 1;
         if (!restoredTokens.includes(token)) restoredTokens.push(token);
+        if (asWritten !== token) {
+          alteredCount += 1;
+          if (!alteredPlaceholders.includes(asWritten)) alteredPlaceholders.push(asWritten);
+        }
       } else {
-        output += token;
+        output += asWritten;
         if (!unknownMap.has(token)) {
-          unknownMap.set(token, { token, occurrences: [], typeHint: match[1], index: Number(match[2]) });
+          unknownMap.set(token, { token, asWritten, occurrences: [], typeHint: match[1].toUpperCase(), index: Number(match[2]) });
         }
         unknownMap.get(token).occurrences.push(match.index);
       }
-      cursor = match.index + token.length;
+      cursor = match.index + asWritten.length;
     }
     output += text.slice(cursor);
 
@@ -1155,6 +1633,8 @@
       text: output,
       restoredCount,
       restoredTokens,
+      alteredCount,
+      alteredPlaceholders,
       unknownPlaceholders,
       unknownCount: unknownPlaceholders.length,
       hasUnknownPlaceholders: unknownPlaceholders.length > 0
@@ -1212,6 +1692,8 @@
     lines.push(`Mode: ${source.mode || 'pseudonymize'}`);
     lines.push(`Leak risk score: ${compliance.riskScore} / 100 (${compliance.riskBand})`);
     lines.push(`Residual score after scrubbing: ${compliance.residualRiskScore} / 100 (${compliance.residualRiskBand})`);
+    const leftover = describeCounts(compliance.residualCategoryCounts);
+    if (leftover) lines.push(`Left after scrubbing: ${leftover}.`);
     lines.push(`Estimated tokens before: ${compliance.tokensBefore}`);
     lines.push(`Estimated tokens after: ${compliance.tokensAfter}`);
     lines.push(`Estimated token delta: ${compliance.tokenDelta}`);

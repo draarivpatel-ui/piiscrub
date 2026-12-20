@@ -10,13 +10,16 @@ Open `index.html` directly in a browser, or serve this folder with any static fi
 
 ## What it does
 
-- Detects email addresses, formatted and plain 10-digit US phone numbers, international phone numbers, validated US SSNs (with dashes anywhere, without dashes when labeled as an SSN), Luhn-validated Visa, Mastercard, American Express, and Discover card numbers, API keys and tokens (AWS, GitHub, Slack, Google, Stripe, `sk-` style keys, bearer tokens, and JWTs), strict IPv4 addresses, birth-context dates, ISO 7064 mod-97 validated IBANs, street addresses, and user-defined custom terms.
+- Detects email addresses, US phone numbers in formatted, slash separated, and plain 10-digit forms, international phone numbers, validated US SSNs (with dashes anywhere, without dashes when labeled as an SSN), Luhn-validated Visa, Mastercard, American Express, and Discover card numbers, IPv4 addresses, ISO 7064 mod-97 validated IBANs, and user-defined custom terms.
+- Detects secrets: AWS access key IDs and labelled AWS secret access keys, GitHub, Slack, Google, Stripe, npm, and SendGrid keys, Slack webhook URLs, Google OAuth client secrets, `sk-` style keys, bearer tokens, JWTs, private key blocks from their BEGIN line to their END line, connection URLs that embed a password, and labelled passwords and secrets. A labelled password follows a word such as `password`, `passwd`, or `pwd` and a labelled secret follows a word such as `api_key`, `token`, or `client_secret`, each written with `=` or `:`. Only the value is replaced, so the label stays in the prompt. A value that looks like a placeholder, a status message, or a line of code is not reported.
+- Detects birth-context dates in numeric, dotted, slashed, and month-name forms, and US street addresses made of a house number, a street suffix, and optionally a unit, city, state, and ZIP code.
+- Leaves ordinary text alone where a simple rule can tell it apart: a dotted version number such as `20.04.1.1` is not an IPv4 address, a number written after a reference word such as `order`, `invoice`, or `tracking` is not a phone number, and an address stops at the end of its sentence.
 - Detects person names with a heuristic. A capitalized name is caught near a label, role, greeting, sign-off, or verb, or when it matches an email address such as first.last@example.com, and then everywhere else the full name appears. A first or last name on its own is also caught, unless it is an ordinary word such as Will. A name with none of those clues is missed, so add it as a custom term.
-- Resolves overlapping spans deterministically so replacements never corrupt surrounding text.
-- Offers pseudonymize, mask, and redact modes. Pseudonymization reuses the same token for repeated raw values, preserving entity coreference for the LLM.
-- Keeps a local session vault and rehydrates placeholders in an LLM response while reporting unknown or hallucinated placeholders.
+- Resolves overlapping spans deterministically, so each replacement covers exactly one detected span. It then scans the prompt again, with every value found so far standing in as a short token, and replaces any known pattern that the first pass left behind in text it had not yet touched. All three modes search this way, so they find the same values, and each pass maps what it finds back to its place in the original prompt. A replacement is never rescanned or rewritten, so this cannot loop. Anything still recognised in the scrubbed prompt after that is listed by category in the warnings box and in the Markdown brief as "Left after scrubbing".
+- Offers pseudonymize, mask, and redact modes. Pseudonymization reuses the same token for repeated raw values, preserving entity coreference for the LLM. Mask mode shows no part of a labelled password, a labelled secret, or a private key.
+- Keeps a local session vault and rehydrates placeholders in an LLM response while reporting unknown or hallucinated placeholders. A placeholder whose spacing or letter case was changed, such as `[ssn_1]` or `[EMAIL_1 ]`, is restored when it matches a vault entry and the count of those is shown. One that matches no entry is reported as unknown together with the text as written.
 - Maps findings to PCI-DSS, HIPAA Safe Harbor, GDPR, and Secrets Hygiene exposure, then computes a 0 to 100 leak risk score, residual risk, and estimated token-count delta.
-- Includes five synthetic starter documents, a split raw and scrubbed highlighter, an interactive SVG exposure chart, a three-stage pipeline diagram, custom detector toggles, a custom term blocklist, optional localStorage autosave (off by default), light and dark themes, print output, and offline caching.
+- Includes five synthetic starter documents, a split raw and scrubbed highlighter, an interactive SVG exposure chart, a three-stage pipeline diagram, custom detector toggles, a custom term blocklist, optional localStorage autosave (off by default), light and dark themes, print output that leaves the raw prompt out, and offline caching.
 - Exports a formula-injection-safe CSV entity ledger, a Markdown privacy-audit brief, policy JSON, a safe vault audit, and an explicitly confirmed raw vault JSON file that can be restored after validation.
 
 ## Privacy boundary
@@ -25,7 +28,9 @@ All scanning, pseudonymization, vault storage, export generation, restore valida
 
 The raw vault export contains original sensitive values by design. Export it only when rehydration portability is required, store it in a trusted local location, and delete it when no longer needed. CSV, Markdown, and safe vault exports contain no raw values, partial digits, or hashes. Each row gives the category, token, and a summary such as `[REDACTED:SSN]`. Hashes were removed on purpose, because there are few enough possible SSNs that an unsalted hash can be reversed by trying them all. The CSV still lists each value's position and length. The policy JSON includes your custom terms, since it exists to restore them.
 
-Your prompt, custom terms, and pasted LLM response are saved to localStorage only if you tick the save box. Otherwise only settings such as the theme and detector choices are saved. Mask mode keeps some partial values, such as the last four digits, in the scrubbed prompt, so use pseudonymize or redact when those matter.
+Your prompt, custom terms, and pasted LLM response are saved to localStorage only if you tick the save box. Otherwise only settings such as the theme and detector choices are saved. Mask mode keeps some partial values, such as the last four digits of a card number, in the scrubbed prompt, so use pseudonymize or redact when those matter. It shows no part of a labelled password, a labelled secret, or a private key.
+
+The raw prompt is never printed. "Print brief" puts the scores, the exposure chart, the scrubbed prompt, and the entity ledger on paper, and replaces the raw prompt pane with a line saying that it was left out. The prompt input, the rehydration panel, and the export buttons are left out as well.
 
 ## Verify it
 
@@ -37,10 +42,12 @@ node --check tests/piiscrub.test.mjs
 node --test tests/piiscrub.test.mjs
 ```
 
-The test suite covers checksum validation, detector boundaries, overlap resolution, token coreference, lossless rehydration, unknown placeholders, compliance scoring, starter documents, name detection, export safety, restore validation, static assets, and relocation-safe paths.
+The test suite covers checksum validation, detector boundaries, overlap resolution, token coreference, lossless rehydration, unknown and altered placeholders, compliance scoring, starter documents, name detection, export safety, restore validation, static assets, and relocation-safe paths. It also covers the sentence boundaries of street addresses in every mode, the second and third scrub passes and the places they map back to in the original prompt, the leftover warning, version numbers and reference numbers that must not be reported, labelled secrets, and the print rules that keep the raw prompt off paper.
 
 ## Scope
 
 PiiScrub is deterministic privacy-engineering assistance, not a guarantee of complete PII discovery or legal compliance. Review sensitive output before sending it anywhere.
+
+Known limits: there are no detectors for IPv6 addresses, passport numbers, medical record numbers, or bank routing numbers. A street address needs a house number and a recognised street suffix. A city is added only when it follows a comma or when a state or ZIP code follows it, so an address written without either keeps only its street part. A password or secret written only in lowercase letters is reported after `=`, or after `:` when it mixes upper and lower case, because a single lowercase word after a colon is usually prose.
 
 AI disclosure: AI tools were used to write and review this project's code, tests, and documentation.

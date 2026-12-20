@@ -20,11 +20,11 @@
     PHONE: 'US and international formats',
     SSN: 'Area, group, and serial validation',
     CREDIT_CARD: 'Luhn checked card numbers',
-    API_KEY: 'Keys, JWTs, and bearer tokens',
-    IPV4: 'Strict octet range checks',
+    API_KEY: 'Keys, tokens, and labelled passwords',
+    IPV4: 'Octet range checks, version strings excluded',
     DATE_OF_BIRTH: 'Birth-context dates only',
     IBAN: 'ISO 7064 mod-97 checked',
-    STREET_ADDRESS: 'Street, unit, city, and ZIP',
+    STREET_ADDRESS: 'Street, unit, city, state, and ZIP',
     PERSON_NAME: 'Names near labels, greetings, or emails',
     CUSTOM_TERMS: 'Your literal or regex blocklist'
   });
@@ -586,12 +586,15 @@
     } else {
       for (const unknown of result.unknownPlaceholders) {
         const item = document.createElement('li');
-        item.textContent = `${unknown.token} at ${unknown.occurrences.join(', ')}`;
+        const shown = unknown.asWritten === unknown.token ? unknown.token : `${unknown.asWritten}, read as ${unknown.token}`;
+        item.textContent = `${shown} at ${unknown.occurrences.join(', ')}`;
         els.unknownList.appendChild(item);
       }
     }
 
-    renderVaultStatus(`${result.restoredCount} restored`);
+    // A model may change the spacing or letter case of a placeholder, so the user is told when a restored value came from one.
+    const altered = result.alteredCount > 0 ? `, ${result.alteredCount} from a placeholder with altered spacing or case` : '';
+    renderVaultStatus(`${result.restoredCount} restored${altered}`);
     persistState();
   }
 

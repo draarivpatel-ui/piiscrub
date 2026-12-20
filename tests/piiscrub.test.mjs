@@ -881,7 +881,7 @@ test('service worker is offline-first, local-only, and safely skipped on direct 
   A.match(sw, /cache\.addAll/);
   const cachePrefix = (sw.match(/const CACHE_PREFIX = '([^']+)'/) || [])[1];
   const cacheVersion = (sw.match(/const CACHE_NAME = `\$\{CACHE_PREFIX\}v(\d+)`;/) || [])[1];
-  A.equal(`${cachePrefix}v${cacheVersion}`, 'piiscrub-frontier26-v6');
+  A.equal(`${cachePrefix}v${cacheVersion}`, 'piiscrub-frontier26-v7');
   A.match(sw, /url\.origin !== self\.location\.origin/);
   A.match(sw, /event\.request\.method !== 'GET'/);
   A.match(app, /\^https\?:\$/);
@@ -1095,6 +1095,540 @@ test('UI makes no safety promise and does not store the prompt by default', () =
   A.match(app, /customTerms: rememberRaw \?/);
   A.match(app, /rehydrateInput: rememberRaw \?/);
   A.match(app, /RETIRED_STORAGE_KEYS = \['piiscrub\.frontier26\.state\.v1'\]/);
+});
+
+test('street address with a city stops at the end of its sentence in every mode', () => {
+  const cases = [
+    ['Our office is 500 Howard Street, San Francisco. Contact jane@example.com.', 'Our office is ', '. Contact {EMAIL}.'],
+    ['Our office is 500 Howard Street, San Francisco. Ask for the front desk.', 'Our office is ', '. Ask for the front desk.'],
+    ['Our office is 500 Howard Street, San Francisco. Ask for the front desk. The hours are nine to five.', 'Our office is ', '. Ask for the front desk. The hours are nine to five.'],
+    ['Our office is 500 Howard Street, San Francisco! Call us.', 'Our office is ', '! Call us.'],
+    ['Our office is 500 Howard Street, San Francisco? Really?', 'Our office is ', '? Really?'],
+    ['Our office is 500 Howard Street, San Francisco; call us.', 'Our office is ', '; call us.'],
+    ['Our office is (500 Howard Street, San Francisco) but call first.', 'Our office is (', ') but call first.'],
+    ['Our office is "500 Howard Street, San Francisco". Contact jane@example.com.', 'Our office is "', '". Contact {EMAIL}.'],
+    ['Our office is 500 Howard Street, San Francisco. Visit https://example.com/x for details.', 'Our office is ', '. Visit https://example.com/x for details.'],
+    ['Our office is 500 Howard Street, San Francisco.\n\nSecond paragraph.', 'Our office is ', '.\n\nSecond paragraph.'],
+    ['Send it to 500 Howard Street, San Francisco', 'Send it to ', ''],
+    ['At 500 Howard Street, San Francisco, CA 94105. Send it tomorrow.', 'At ', '. Send it tomorrow.'],
+    ['500 Howard Street. Send it tomorrow.', '', '. Send it tomorrow.'],
+    ['Our office is 500 Howard Street, San Francisco. SSN 123-45-6789.', 'Our office is ', '. SSN {SSN}.'],
+    ['Our office is 500 Howard Street, San Francisco. Born 1985-03-14.', 'Our office is ', '. Born {DOB}.'],
+    ['Born 1985 at 12 Main St, Springfield, IL 62704.', 'Born 1985 at ', '.']
+  ];
+  const replacements = { pseudonymize: '[ADDRESS_1]', mask: '[MASKED:STREET_ADDRESS]', redact: '[REDACTED:STREET_ADDRESS]' };
+  // The other findings in the same sentence are written differently in each mode.
+  const others = {
+    pseudonymize: { EMAIL: '[EMAIL_1]', SSN: '[SSN_1]', DOB: '[DOB_1]' },
+    mask: { EMAIL: 'j***@example.com', SSN: '***-**-6789', DOB: '1985-**-**' },
+    redact: { EMAIL: '[REDACTED:EMAIL]', SSN: '[REDACTED:SSN]', DOB: '[REDACTED:DATE_OF_BIRTH]' }
+  };
+  const values = ['500 Howard Street, San Francisco', '500 Howard Street', '500 Howard Street, San Francisco, CA 94105', '12 Main St, Springfield, IL 62704'];
+  for (const [input, before, after] of cases) {
+    // Several values can fit the same opening words, so the longest one is the address in this sentence.
+    const addressValue = values.filter((value) => input.includes(`${before}${value}`)).sort((a, b) => b.length - a.length)[0];
+    A.ok(addressValue, input);
+    for (const mode of engine.MODE_ORDER) {
+      const report = engine.scrub(input, { mode });
+      const rest = after.replace(/\{(EMAIL|SSN|DOB)\}/g, (whole, name) => others[mode][name]);
+      A.equal(report.scrubbedText, `${before}${replacements[mode]}${rest}`, `${mode}: ${input}`);
+      const address = report.findings.filter((finding) => finding.type === 'STREET_ADDRESS');
+      A.equal(address.length, 1, `${mode}: ${input}`);
+      A.equal(address[0].value, addressValue, `${mode}: ${input}`);
+      A.equal(report.compliance.residualRiskScore, 0, `${mode}: ${input}`);
+      A.equal(report.warnings.some((warning) => warning.startsWith('Left after scrubbing')), false, `${mode}: ${input}`);
+      A.equal(report.scrubbedText.includes(addressValue), false, `${mode}: ${input}`);
+    }
+    const report = engine.pseudonymize(input);
+    const restored = engine.rehydrate(report.scrubbedText, report.vault);
+    A.equal(restored.text, input, input);
+    A.equal(restored.unknownCount, 0, input);
+  }
+});
+
+test('street address detector covers more suffixes, units, house numbers, and spelled-out states', () => {
+  const addresses = [
+    '742 Evergreen Terrace', '12 Fountain Place', '3 Harbor Circle', '9 Justice Court', '2500 Pacific Highway',
+    '100 Bay Parkway', '6 Union Square', '8 Kings Crossing Road', '40 Riverside Trail', '7 Waterfront Walk, Baltimore, MD 21202',
+    '123A Main Street', '12 1/2 Main Street', '123 Main St., Apt. 4B', '123 Main St #5', '123 Main Street Building 7',
+    '500 Main Street, Springfield, Illinois 62704', '500 Main Street, St. Louis, MO 63101',
+    '1600 Pennsylvania Avenue NW, Washington, D.C. 20500', 'Apt 4B, 1280 Harbor View Lane, Springfield, IL 62704',
+    '2261 Market Street #456, San Francisco, CA 94114', '1 Infinite Loop, Cupertino, CA 95014',
+    '7 Young Street\nSpringfield, IL 62704', '12 Winston-Salem Road, Coeur d\'Alene, ID', '12 O\'Fallon Court, Salt Lake City, Utah 84101',
+    '500 howard street, springfield, il 62704', '1600 Pennsylvania Ave NW Washington DC 20500'
+  ];
+  for (const address of addresses) {
+    A.deepEqual(valuesFor(`mail to ${address}.`, 'STREET_ADDRESS'), [address], address);
+  }
+  for (const doc of engine.STARTER_DOCUMENTS) {
+    for (const value of valuesFor(doc.text, 'STREET_ADDRESS')) A.ok(addresses.includes(value) || doc.text.includes(value), value);
+  }
+});
+
+test('street address detector leaves ordinary phrases and other identifiers alone', () => {
+  for (const text of [
+    'The 3 event loop handlers restarted.', 'There were 2 home run hits.', 'A 4 data point average.',
+    'We sat in 3 front row seats.', 'I drove 3 miles down the road from home.', 'It has 4 wheel drive.',
+    'We hiked a 3 mile trail yesterday.', 'A 2 lane highway was closed.', 'Unit 7 has 3 bedrooms and 2 baths.',
+    'Avenue 5 is a TV show.', 'Route 66 is famous.', 'Order 123 Main', 'the avenue is closed today',
+    'Main Street', '123 Main Street4', 'Compare 1.2.3 and 10.256.1.1 only as documentation strings.'
+  ]) {
+    A.deepEqual(valuesFor(text, 'STREET_ADDRESS'), [], text);
+  }
+  A.deepEqual(valuesFor('Call 415-555-0198 at 5 Main Street.', 'STREET_ADDRESS'), ['5 Main Street']);
+  A.deepEqual(valuesFor('Order 123 Main Street supplies.', 'STREET_ADDRESS'), ['123 Main Street']);
+});
+
+test('scrub repeats its search on the shortened text and never rewrites a replacement', () => {
+  const input = 'Born in Springfield at 42 Cedar Hollow Road, Unit 7, Springfield, IL 62701 on 03/14/1985.';
+  const report = engine.pseudonymize(input);
+  A.equal(report.scrubbedText, 'Born in Springfield at [ADDRESS_1] on [DOB_1].');
+  A.deepEqual(report.findings.map((finding) => [finding.id, finding.type, finding.value, finding.replacement]), [
+    ['F1', 'STREET_ADDRESS', '42 Cedar Hollow Road, Unit 7, Springfield, IL 62701', '[ADDRESS_1]'],
+    ['F2', 'DATE_OF_BIRTH', '03/14/1985', '[DOB_1]']
+  ]);
+  A.equal(report.vault.entries.length, 2);
+  A.equal(engine.rehydrate(report.scrubbedText, report.vault).text, input);
+  A.equal(report.compliance.residualRiskScore, 0);
+  A.equal(engine.mask(input).scrubbedText, 'Born in Springfield at [MASKED:STREET_ADDRESS] on **/**/1985.');
+  A.equal(engine.redact(input).scrubbedText, 'Born in Springfield at [REDACTED:STREET_ADDRESS] on [REDACTED:DATE_OF_BIRTH].');
+  A.deepEqual(report.warnings, []);
+
+  // A custom pattern that matches the text of its own placeholder must stop after one replacement.
+  const looping = { customTerms: [{ kind: 'regex', value: 'CUSTOM_TERM', boundary: false }] };
+  const stable = engine.scrub('CUSTOM_TERM is the label.', looping);
+  A.equal(stable.scrubbedText, '[CUSTOM_TERM_1] is the label.');
+  A.equal(stable.findings.length, 1);
+  A.equal(stable.vault.entries.length, 1);
+  const seeded = engine.scrub('CUSTOM_TERM again.', Object.assign({ vault: stable.vault }, looping));
+  A.equal(seeded.scrubbedText, '[CUSTOM_TERM_1] again.');
+  A.equal(seeded.vault.entries.length, 1);
+});
+
+test('leftovers are listed by category in the warnings and in the Markdown brief', () => {
+  const customTerms = [{ kind: 'regex', value: 'EMAIL', boundary: false }, { kind: 'regex', value: 'ADDRESS', boundary: false }];
+  const report = engine.scrub('Mail a@example.com at 5 Main Street.', { customTerms });
+  A.equal(report.scrubbedText, 'Mail [EMAIL_1] at [ADDRESS_1].');
+  A.equal(report.warnings[0], 'Left after scrubbing: 2 custom sensitive terms. Review the scrubbed prompt before sending it.');
+  A.match(engine.exportMarkdown(report), /^Left after scrubbing: 2 custom sensitive terms\.$/m);
+  A.equal(report.compliance.residualRiskScore, 20);
+
+  const one = engine.scrub('Mail a@example.com.', { customTerms: [{ kind: 'regex', value: 'EMAIL', boundary: false }] });
+  A.equal(one.warnings[0], 'Left after scrubbing: 1 custom sensitive term. Review the scrubbed prompt before sending it.');
+  A.match(engine.exportMarkdown(one), /^Left after scrubbing: 1 custom sensitive term\.$/m);
+
+  const mixed = engine.pseudonymize('Email a@example.com.');
+  const brief = engine.exportMarkdown(Object.assign({}, mixed, {
+    compliance: Object.assign({}, mixed.compliance, {
+      residualCategoryCounts: Object.assign({}, mixed.compliance.residualCategoryCounts, { STREET_ADDRESS: 1, EMAIL: 2, SSN: 1, API_KEY: 1, IPV4: 1, IBAN: 1, DATE_OF_BIRTH: 1, PERSON_NAME: 1, CREDIT_CARD: 1, PHONE: 1 })
+    })
+  }));
+  A.match(brief, /^Left after scrubbing: 2 email addresses, 1 phone number, 1 Social Security number, 1 payment card number, 1 API key, token, or password, 1 IPv4 address, 1 date of birth, 1 IBAN, 1 street address, 1 person name\.$/m);
+
+  for (const doc of engine.STARTER_DOCUMENTS) {
+    const clean = engine.pseudonymize(doc.text);
+    A.deepEqual(clean.warnings, [], doc.id);
+    A.notMatch(engine.exportMarkdown(clean), /Left after scrubbing/, doc.id);
+  }
+  const invalid = engine.scrub('nothing sensitive', { customTerms: ['regex:['] });
+  A.equal(invalid.warnings.length, 1);
+  A.match(invalid.warnings[0], /ignored/);
+});
+
+test('altered placeholders are restored when they match a vault entry and reported otherwise', () => {
+  const report = engine.pseudonymize('SSN 123-45-6789 and email a@example.com.');
+  const restored = engine.rehydrate('SSN [ssn_1], [ SSN_1 ], email [EMAIL_1 ]', report.vault);
+  A.equal(restored.text, 'SSN 123-45-6789, 123-45-6789, email a@example.com');
+  A.equal(restored.restoredCount, 3);
+  A.equal(restored.alteredCount, 3);
+  A.deepEqual(restored.alteredPlaceholders, ['[ssn_1]', '[ SSN_1 ]', '[EMAIL_1 ]']);
+  A.equal(restored.unknownCount, 0);
+
+  const unknown = engine.rehydrate('See [ssn_7], [ PHONE_2 ], [SSN_1] and [EMAIL_1].', report.vault);
+  A.equal(unknown.text, 'See [ssn_7], [ PHONE_2 ], 123-45-6789 and a@example.com.');
+  A.equal(unknown.restoredCount, 2);
+  A.equal(unknown.alteredCount, 0);
+  A.deepEqual(unknown.unknownPlaceholders.map((item) => item.token), ['[SSN_7]', '[PHONE_2]']);
+  A.equal(unknown.unknownPlaceholders[0].asWritten, '[ssn_7]');
+  A.equal(unknown.unknownPlaceholders[0].typeHint, 'SSN');
+  A.equal(unknown.unknownPlaceholders[0].index, 7);
+  A.equal(unknown.unknownPlaceholders[1].asWritten, '[ PHONE_2 ]');
+
+  const untouched = engine.rehydrate('See [1], [source], [IMAGE_1], [Note: EMAIL_1], and [EMAIL01].', report.vault);
+  A.equal(untouched.text, 'See [1], [source], [IMAGE_1], [Note: EMAIL_1], and [EMAIL01].');
+  A.equal(untouched.restoredCount, 0);
+  A.deepEqual(untouched.unknownPlaceholders.map((item) => item.token), ['[IMAGE_1]']);
+});
+
+test('version numbers are not read as IPv4 addresses', () => {
+  for (const text of ['Ubuntu 20.04.1.1', 'Meeting 10.00.11.12', 'Java 1.8.0.292', 'running Windows 10.0.1.1', 'Ubuntu 22.10.1.2 LTS', 'Chrome 120.0.6099.62']) {
+    A.deepEqual(valuesFor(text, 'IPV4'), [], text);
+  }
+  A.deepEqual(valuesFor('IP 010.0.0.1 is odd', 'IPV4'), ['010.0.0.1']);
+  A.deepEqual(valuesFor('address: 010.000.001.001', 'IPV4'), ['010.000.001.001']);
+  for (const ip of ['host 192.168.4.21 online', 'edge_node = 203.0.113.44', '8.8.8.8 and 1.1.1.1', 'SSH from 10.0.0.5', 'ping 172.16.0.1 now']) {
+    A.equal(valuesFor(ip, 'IPV4').length > 0, true, ip);
+  }
+});
+
+test('reference numbers and organisation names are not read as phone numbers or people', () => {
+  for (const text of ['Order 2999999999', 'Invoice 415-555-0198', 'Tracking number 4155550198', 'order ID: 4155550198', 'Order #299-999-9999']) {
+    A.deepEqual(valuesFor(text, 'PHONE'), [], text);
+  }
+  for (const phone of ['customer 4155550198 called', 'call 415-555-0198 now', 'Phone: 4155550198', 'call +1 (415) 555-0198 today']) {
+    A.equal(valuesFor(phone, 'PHONE').length, 1, phone);
+  }
+  for (const text of ['Red Hat Enterprise Linux reported an outage', 'Provider: Blue Cross Blue Shield', 'Provider: Blue Cross Blue Shield of Texas', 'Red Hat reported an outage', 'Provider: GE Healthcare', 'Supplier: Acme Enterprise Systems', 'Running Red Hat Enterprise Linux 9.1']) {
+    A.deepEqual(valuesFor(text, 'PERSON_NAME'), [], text);
+  }
+  for (const [text, name] of [['Hi John Cross, thanks', 'John Cross'], ['Customer: Jane Smith called', 'Jane Smith'], ['contact Mary Health about it', 'Mary Health'], ['Provider: Lena Park', 'Lena Park']]) {
+    A.deepEqual(valuesFor(text, 'PERSON_NAME'), [name], text);
+  }
+});
+
+test('phone and birth date detectors cover more written forms', () => {
+  for (const phone of ['+44 7700 900123', '+91 98765 43210', '415/555/0198', '+49 30 12345678', '+33 1 23 45 67 89']) {
+    A.deepEqual(valuesFor(`call ${phone} now`, 'PHONE'), [phone], phone);
+  }
+  for (const text of ['epoch 1766102400', 'order 8675309012345678', 'ratio 0.4155550198', '2027-01-15', 'version 1.2.3.4']) {
+    A.deepEqual(valuesFor(text, 'PHONE'), [], text);
+  }
+  const dates = [
+    ['birthday March 14, 1985', 'March 14, 1985'], ['DOB 14-Mar-1985', '14-Mar-1985'], ['DOB 03.14.1985', '03.14.1985'],
+    ['DOB 1985/03/14', '1985/03/14'], ['born on 14 March 1985', '14 March 1985'], ['DOB: 03/14/1985', '03/14/1985'],
+    ['DOB 14-March-1985', '14-March-1985']
+  ];
+  for (const [text, date] of dates) {
+    const found = oneFinding(text, 'DATE_OF_BIRTH');
+    A.equal(found.value, date, text);
+    A.equal(found.details.isoDate, '1985-03-14', text);
+  }
+  for (const text of ['renewal date 03.14.1985', 'invoice 14-Mar-1985', 'DOB 31-Feb-1985', 'DOB 02/30/1990', 'DOB 14-Foo-1985']) {
+    A.deepEqual(valuesFor(text, 'DATE_OF_BIRTH'), [], text);
+  }
+});
+
+test('common secrets are detected while prose that only mentions them is left alone', () => {
+  const awsSecret = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+  const key = ['-----BEGIN RSA PRIVATE KEY-----', 'MIIEowIBAAKCAQEA0Z3VS5JJcds3hfMUt5nx2nMVq', 'W4kR6pY9cQzXbK2mHd7LfTgA1sVe3NkB8yUoP6jRc', '-----END RSA PRIVATE KEY-----'];
+  const cut = ['-----BEGIN PRIVATE KEY-----', 'MIIEowIBAAKCAQEA0Z3VS5JJcds3hfMUt5nx2nMVq', 'W4kR6pY9cQzXbK2mHd7LfTgA1sVe3NkB8yUoP6jRc'];
+  const sendgrid = `SG.${'a'.repeat(22)}.${'b'.repeat(43)}`;
+  const slackHook = ['hooks.slack.com', 'services', `T${'0'.repeat(8)}`, `B${'0'.repeat(8)}`, 'X'.repeat(24)].join('/');
+  const cases = [
+    [`aws_secret_access_key = ${awsSecret}`, 'AWS secret access key', awsSecret],
+    [`password: hunter2`, 'Labelled password', 'hunter2'],
+    [`DB_PASSWORD=hunter2`, 'Labelled password', 'hunter2'],
+    [`"password": "hunter2"`, 'Labelled password', 'hunter2'],
+    [`password=changeme`, 'Labelled password', 'changeme'],
+    [`password: CorrectHorseBatteryStaple`, 'Labelled password', 'CorrectHorseBatteryStaple'],
+    [`api_key=abcdef1234567890abcdef12345678`, 'Labelled secret', 'abcdef1234567890abcdef12345678'],
+    [`GOCSPX-abcdefghijklmnopqrstuvwx`, 'Google OAuth client secret', 'GOCSPX-abcdefghijklmnopqrstuvwx'],
+    [`npm_${'c'.repeat(36)}`, 'npm access token', `npm_${'c'.repeat(36)}`],
+    [sendgrid, 'SendGrid API key', sendgrid],
+    [`POST https://${slackHook} now`, 'Slack webhook URL', slackHook],
+    ['db: postgres://admin:S3cretPass@db.internal:5432/app', 'URL with embedded credentials', 'postgres://admin:S3cretPass@db.internal'],
+    [key.join('\n'), 'Private key', key.join('\n')],
+    [`before\n${cut.join('\n')}\nnot base64 text`, 'Private key', cut.join('\n')]
+  ];
+  for (const [text, kind, value] of cases) {
+    const finding = oneFinding(text, 'API_KEY', { customTerms: [] });
+    A.equal(finding.value, value, text);
+    A.equal(finding.details.keyKind, kind, text);
+    A.equal(text.slice(finding.start, finding.end), value, text);
+    for (const mode of ['pseudonymize', 'redact']) {
+      const scrubbed = engine.scrub(text, { mode }).scrubbedText;
+      A.equal(scrubbed.includes(value), false, `${mode}: ${value.slice(0, 24)}`);
+    }
+    A.equal(engine.pseudonymize(text).findings.length, 1, text);
+    A.equal(engine.rehydrate(engine.pseudonymize(text).scrubbedText, engine.pseudonymize(text).vault).text, text);
+  }
+  const masked = engine.mask(`password: hunter2 and ${key.join('\n')}`);
+  A.equal(masked.scrubbedText, `password: [MASKED:API_KEY] and [MASKED:API_KEY]`);
+  A.equal(masked.scrubbedText.includes('ter2'), false);
+
+  for (const text of [
+    'Password: Enter your password', 'password: incorrect', 'password: authentication failed for user bob',
+    'password: ********', 'password=${VAULT_SECRET}', 'password: <your-password>', 'password=xxxxxxxxxxxx',
+    'password: os.environ["DB_PASS"]', 'password = getpass()', 'DB_PASSWORD=process.env.DB_PASSWORD',
+    'api_key=your_api_key_here', 'api_key: AuthenticationFailed', 'token: expired', 'token = null',
+    'The token bucket fills at 5 per second.', 'Please reset the password for the user.', 'One-time token sent.',
+    'password: "abc"', 'aws_secret_access_key = tooShort', 'ssh git@github.com:owner/repo.git'
+  ]) {
+    A.deepEqual(valuesFor(text, 'API_KEY', { customTerms: [] }), [], text);
+  }
+  // An END line that belongs to another block is too far away to close this one.
+  const stray = `-----BEGIN PRIVATE KEY-----\n${'x'.repeat(90000)}\n-----END PRIVATE KEY-----`;
+  A.equal(oneFinding(stray, 'API_KEY', { customTerms: [] }).value, '-----BEGIN PRIVATE KEY-----');
+  A.equal(engine.CATEGORY_META.API_KEY.label, 'API key, token, or password');
+  A.deepEqual(engine.mask('token = ' + AWS_FAKE).findings.map((finding) => finding.replacement), ['AKIA...MPLE']);
+});
+
+test('print output leaves out the raw prompt and everything else that can hold a raw value', () => {
+  const css = readProjectFile('styles.css');
+  const index = readProjectFile('index.html');
+  const start = css.indexOf('@media print {');
+  A.ok(start !== -1);
+  const printBlock = css.slice(start);
+  const printable = printBlock.replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [];
+  const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+  let rule;
+  while ((rule = ruleRe.exec(printable)) !== null) {
+    rules.push({ selectors: rule[1].split(',').map((selector) => selector.trim()), declarations: rule[2] });
+  }
+  const hiddenBy = (selector) => rules.filter((item) => item.selectors.includes(selector));
+  for (const selector of ['.pane-raw', '#rawPane', '#rawPaneHeading', '.input-panel', '.rehydrate-panel']) {
+    A.equal(hiddenBy(selector).length, 1, `${selector} needs one print rule`);
+    A.match(hiddenBy(selector)[0].declarations, /display:\s*none\s*!important/, `${selector} must be hidden on paper`);
+  }
+  // A rule that forces a display value with !important may only hide.
+  for (const item of rules) {
+    const display = /display:\s*([^;]+);?/.exec(item.declarations);
+    if (display && item.declarations.includes('!important')) A.equal(display[1].replace('!important', '').trim(), 'none', item.selectors.join(', '));
+  }
+  for (const selector of ['#scrubbedPane', '.ledger-panel', '.split-panel']) {
+    A.equal(hiddenBy(selector).length, 0, `${selector} must stay on paper`);
+  }
+  const rawArticle = /<article class="pane pane-raw" aria-labelledby="rawPaneHeading">[\s\S]*?<\/article>/.exec(index);
+  A.ok(rawArticle);
+  A.match(rawArticle[0], /id="rawPane"/);
+  A.match(rawArticle[0], /id="rawCode"/);
+  A.match(index, /<p class="print-note">The raw prompt is not part of this printout\./);
+  A.match(css.slice(0, start), /\.print-note \{\s*display: none;/);
+  A.match(printable, /\.print-note \{\s*display: block;/);
+  A.match(printable, /\.legend,\s*\.btn,/);
+});
+
+test('every starter document scrubs to a zero residual score in every mode', () => {
+  for (const doc of engine.STARTER_DOCUMENTS) {
+    for (const mode of engine.MODE_ORDER) {
+      const report = engine.scrub(doc.text, { mode });
+      A.equal(report.compliance.residualRiskScore, 0, `${doc.id} ${mode}`);
+      A.deepEqual(report.warnings, [], `${doc.id} ${mode}`);
+      if (mode !== 'mask') {
+        for (const finding of report.findings) {
+          A.equal(report.scrubbedText.includes(finding.value), false, `${doc.id} ${mode} ${finding.type}`);
+        }
+      }
+    }
+    const restored = engine.rehydrate(engine.pseudonymize(doc.text).scrubbedText, engine.pseudonymize(doc.text).vault);
+    A.equal(restored.text, doc.text, doc.id);
+  }
+});
+
+test('page copy matches the widened detectors and the altered placeholder handling', () => {
+  const app = readProjectFile('src/app.js');
+  A.match(app, /API_KEY: 'Keys, tokens, and labelled passwords'/);
+  A.match(app, /STREET_ADDRESS: 'Street, unit, city, state, and ZIP'/);
+  A.match(app, /IPV4: 'Octet range checks, version strings excluded'/);
+  A.match(app, /from a placeholder with altered spacing or case/);
+  A.match(app, /read as \$\{unknown\.token\}/);
+  const readme = readProjectFile('README.md');
+  A.match(readme, /labelled passwords/);
+  A.match(readme, /raw prompt is (?:not|never) (?:part of|printed)/i);
+  A.match(readme, /Left after scrubbing/);
+});
+
+test('a secret label is found wherever it ends, including inside a longer setting name', () => {
+  const cases = [
+    ['userPassword: hunter2', 'hunter2'],
+    ['dbPassword=hunter2', 'hunter2'],
+    ['"csrfToken": "abcdef1234567890abcdef"', 'abcdef1234567890abcdef'],
+    ['{"clientSecret": "S3cretPassPhrase9"}', 'S3cretPassPhrase9'],
+    ['STRIPE_API_KEY=abcdef1234567890abcdef', 'abcdef1234567890abcdef']
+  ];
+  for (const [text, value] of cases) {
+    const finding = oneFinding(text, 'API_KEY', { customTerms: [] });
+    A.equal(finding.value, value, text);
+    A.equal(text.slice(finding.start, finding.end), value, text);
+  }
+  for (const text of [
+    'show_password_hint: Enter a hint', 'password1: not a label', 'password_hash: $2b$12$abcdefghijklmnopqrstuv',
+    'The token bucket fills at 5 per second.', 'secret: notalone', 'Keyboard token: the space bar'
+  ]) {
+    A.deepEqual(valuesFor(text, 'API_KEY', { customTerms: [] }), [], text);
+  }
+});
+
+test('scanning stays fast on long unbroken runs and on many key headers', () => {
+  // Each input is about 200 KB. A pattern that backtracked across a whole run, or that copied the rest of the prompt
+  // for every header, would take tens of seconds here instead of a small fraction of a second.
+  const inputs = [
+    ['letters', 'x'.repeat(200000)],
+    ['digits', '7'.repeat(200000)],
+    ['letters and digits', 'a1'.repeat(100000)],
+    ['unclosed key headers', '-----BEGIN PRIVATE KEY-----\n'.repeat(12000)],
+    ['letters then a labelled password', `${'y'.repeat(100000)} password=hunter2 ${'z'.repeat(100000)}`]
+  ];
+  for (const [name, text] of inputs) {
+    engine.scan(text.slice(0, 3000), { customTerms: [] });
+    const started = Date.now();
+    const findings = engine.scan(text, { customTerms: [] }).findings;
+    const elapsed = Date.now() - started;
+    A.ok(elapsed < 2500, `${name} took ${elapsed}ms`);
+  }
+  A.equal(valuesFor(`${'y'.repeat(100000)} password=hunter2`, 'API_KEY', { customTerms: [] }).length, 1);
+  A.equal(scanFindings('-----BEGIN PRIVATE KEY-----\n'.repeat(12000), { customTerms: [] }).length, 12000);
+});
+
+// The page draws its scrubbed pane from the original text and the position stored with each finding. The two
+// functions that do it are loaded from src/app.js itself, so these checks run the real page code, which is also
+// what the printout puts on paper.
+const pagePane = (() => {
+  const app = readProjectFile('src/app.js');
+  const escape = /  function escapeHtml\(value\) \{[\s\S]*?\n  \}\n/.exec(app);
+  const render = /  function renderHighlightedScrubbed\(text, findings\) \{[\s\S]*?\n  \}\n/.exec(app);
+  if (!escape || !render) throw new Error('escapeHtml and renderHighlightedScrubbed should be in src/app.js');
+  return new Function(`${escape[0]}\n${render[0]}\nreturn { escapeHtml, renderHighlightedScrubbed };`)();
+})();
+
+// What the scrubbed pane shows once its highlighting is taken out.
+function paneText(text, findings) {
+  return pagePane.renderHighlightedScrubbed(text, findings).replace(/<\/?mark[^>]*>/g, '');
+}
+
+function findingSpans(report) {
+  return report.findings.map((finding) => [finding.type, finding.start, finding.end, finding.value]);
+}
+
+// The address goes on pass 1. The first date comes within range of "Born" only after that, so it goes on pass 2, and
+// the second date only after the first date is shortened, so it goes on pass 3.
+const THIRD_PASS_INPUT = 'Born at 1280 Harbor View Lane, Apt 4B, Springfield, IL 62704 really really really really really on 03/14/1985 and 01/02/1960.';
+
+// A private key block can follow a date with no space, so the date ends exactly where the replacement of the key
+// begins. The key goes on pass 1. The date is found on pass 2, because "birthday" comes within range only after the
+// key is shortened. The SSN is found on pass 3, because its cue reaches it only after the date is shortened as well,
+// which the 40 characters between the key and the SSN make sure of.
+const PRIVATE_KEY_BLOCK = [
+  '-----BEGIN PRIVATE KEY-----',
+  'MIIEowIBAAKCAQEA0Z3VS5JJcds3hfMUt5nx2nMVq',
+  '-----END PRIVATE KEY-----'
+].join('\n');
+const SPANNING_INPUT = `SSN 03/14/1985${PRIVATE_KEY_BLOCK} birthday really really really really --123456789 end.`;
+
+test('a finding from the third scrub pass is mapped back to its place in the original text in every mode', () => {
+  const input = THIRD_PASS_INPUT;
+  A.deepEqual(findingTypes(input), ['STREET_ADDRESS']);
+  const scrubbed = {
+    pseudonymize: 'Born at [ADDRESS_1] really really really really really on [DOB_1] and [DOB_2].',
+    mask: 'Born at [MASKED:STREET_ADDRESS] really really really really really on **/**/1985 and **/**/1960.',
+    redact: 'Born at [REDACTED:STREET_ADDRESS] really really really really really on [REDACTED:DATE_OF_BIRTH] and [REDACTED:DATE_OF_BIRTH].'
+  };
+  const spans = [
+    ['STREET_ADDRESS', 8, 60, '1280 Harbor View Lane, Apt 4B, Springfield, IL 62704'],
+    ['DATE_OF_BIRTH', 99, 109, '03/14/1985'],
+    ['DATE_OF_BIRTH', 114, 124, '01/02/1960']
+  ];
+  for (const mode of engine.MODE_ORDER) {
+    const report = engine.scrub(input, { mode });
+    A.equal(report.scrubbedText, scrubbed[mode], mode);
+    A.deepEqual(findingSpans(report), spans, mode);
+    A.deepEqual(report.findings.map((finding) => finding.id), ['F1', 'F2', 'F3'], mode);
+    for (const finding of report.findings) {
+      A.equal(finding.value, input.slice(finding.start, finding.end), `${mode}: ${finding.id}`);
+      A.equal(report.scrubbedText.includes(finding.value), false, `${mode}: ${finding.id}`);
+    }
+    A.equal(paneText(input, report.findings), pagePane.escapeHtml(report.scrubbedText), mode);
+    A.equal(report.compliance.residualRiskScore, 0, mode);
+    A.deepEqual(report.warnings, [], mode);
+    // Mask and redact write no placeholder, so they leave nothing to put back and nothing unknown.
+    const restored = engine.rehydrate(report.scrubbedText, report.vault);
+    A.equal(restored.text, mode === 'pseudonymize' ? input : report.scrubbedText, mode);
+    A.equal(restored.unknownCount, 0, mode);
+  }
+  A.deepEqual(engine.pseudonymize(input).vault.entries.map((entry) => [entry.token, entry.value]), [
+    ['[ADDRESS_1]', '1280 Harbor View Lane, Apt 4B, Springfield, IL 62704'],
+    ['[DOB_1]', '03/14/1985'],
+    ['[DOB_2]', '01/02/1960']
+  ]);
+});
+
+test('a finding that ends where an earlier replacement begins does not let a later pass read that replacement', () => {
+  const input = SPANNING_INPUT;
+  A.deepEqual(findingTypes(input), ['API_KEY']);
+  const keyStart = 'SSN 03/14/1985'.length;
+  const ssnStart = keyStart + PRIVATE_KEY_BLOCK.length + ' birthday really really really really --'.length;
+  const spans = [
+    ['DATE_OF_BIRTH', 4, 14, '03/14/1985'],
+    ['API_KEY', keyStart, keyStart + PRIVATE_KEY_BLOCK.length, PRIVATE_KEY_BLOCK],
+    ['SSN', ssnStart, ssnStart + 9, '123456789']
+  ];
+  const scrubbed = {
+    pseudonymize: 'SSN [DOB_1][API_KEY_1] birthday really really really really --[SSN_1] end.',
+    mask: 'SSN **/**/1985[MASKED:API_KEY] birthday really really really really --***-**-6789 end.',
+    redact: 'SSN [REDACTED:DATE_OF_BIRTH][REDACTED:API_KEY] birthday really really really really --[REDACTED:SSN] end.'
+  };
+  for (const mode of engine.MODE_ORDER) {
+    const report = engine.scrub(input, { mode });
+    A.equal(report.scrubbedText, scrubbed[mode], mode);
+    A.deepEqual(findingSpans(report), spans, mode);
+    for (const finding of report.findings) {
+      A.equal(finding.value, input.slice(finding.start, finding.end), `${mode}: ${finding.id}`);
+    }
+    A.equal(paneText(input, report.findings), pagePane.escapeHtml(report.scrubbedText), mode);
+    A.equal(report.scrubbedText.includes('123456789'), false, mode);
+  }
+  const report = engine.pseudonymize(input);
+  A.deepEqual(report.vault.entries.map((entry) => [entry.token, entry.value]), [
+    ['[API_KEY_1]', PRIVATE_KEY_BLOCK],
+    ['[DOB_1]', '03/14/1985'],
+    ['[SSN_1]', '123456789']
+  ]);
+  A.equal(engine.rehydrate(report.scrubbedText, report.vault).text, input);
+
+  // A custom pattern that matches the text of a token is listed as left over, and the token is never rewritten.
+  const custom = engine.scrub(input, { customTerms: [{ kind: 'regex', value: 'API_KEY', boundary: false }] });
+  A.equal(custom.scrubbedText, scrubbed.pseudonymize);
+  A.equal(custom.findings.length, 3);
+  A.equal(custom.warnings[0], 'Left after scrubbing: 1 custom sensitive term. Review the scrubbed prompt before sending it.');
+  A.equal(engine.rehydrate(custom.scrubbedText, custom.vault).text, input);
+});
+
+test('every mode finds the same values at the same places', () => {
+  const inputs = [
+    THIRD_PASS_INPUT,
+    SPANNING_INPUT,
+    'Office 500 Howard Street, San Francisco Phone GB29 NWBK 6016 1331 9268 19.'
+  ];
+  for (let count = 0; count <= 12; count += 1) {
+    inputs.push(`Born at 1280 Harbor View Lane, Apt 4B, Springfield, IL 62704 ${'really '.repeat(count)}on 03/14/1985 and 01/02/1960.`);
+  }
+  // A restored vault is used the same way in every mode, although only pseudonymize writes its tokens. Ten
+  // addresses are restored first, so the address in these inputs is written with a two digit token.
+  const seed = engine.pseudonymize(Array.from({ length: 10 }, (item, index) => `${index + 1} Main St`).join(', ')).vault;
+  A.deepEqual(seed.entries.map((entry) => entry.token), Array.from({ length: 10 }, (item, index) => `[ADDRESS_${index + 1}]`));
+  const seededReport = engine.pseudonymize(THIRD_PASS_INPUT, { vault: seed });
+  A.equal(seededReport.scrubbedText, 'Born at [ADDRESS_11] really really really really really on [DOB_1] and [DOB_2].');
+  A.equal(engine.rehydrate(seededReport.scrubbedText, seededReport.vault).text, THIRD_PASS_INPUT);
+  for (const vault of [undefined, seed]) {
+    for (const input of inputs) {
+      const reference = engine.pseudonymize(input, { vault });
+      A.equal(engine.rehydrate(reference.scrubbedText, reference.vault).text, input, input);
+      A.equal(paneText(input, reference.findings), pagePane.escapeHtml(reference.scrubbedText), input);
+      for (const mode of ['mask', 'redact']) {
+        const report = engine.scrub(input, { mode, vault });
+        A.deepEqual(findingSpans(report), findingSpans(reference), `${mode}: ${input}`);
+        A.equal(paneText(input, report.findings), pagePane.escapeHtml(report.scrubbedText), `${mode}: ${input}`);
+        A.equal(report.compliance.residualRiskScore, reference.compliance.residualRiskScore, `${mode}: ${input}`);
+      }
+    }
+  }
+});
+
+test('the scrubbed pane on the page and on paper carries no raw value from a later pass', () => {
+  A.equal(pagePane.escapeHtml(`<a href="x">&'`), '&lt;a href=&quot;x&quot;&gt;&amp;&#39;');
+  for (const input of [THIRD_PASS_INPUT, SPANNING_INPUT]) {
+    for (const mode of engine.MODE_ORDER) {
+      const report = engine.scrub(input, { mode });
+      const html = pagePane.renderHighlightedScrubbed(report.originalText, report.findings);
+      const marks = html.match(/<mark class="replacement-token" data-finding-id="F\d+">/g) || [];
+      A.equal(marks.length, report.findings.length, mode);
+      A.equal(paneText(input, report.findings), pagePane.escapeHtml(report.scrubbedText), mode);
+      for (const finding of report.findings) {
+        A.equal(html.includes(pagePane.escapeHtml(finding.value)), false, `${mode}: ${finding.id} is shown in clear`);
+      }
+    }
+  }
 });
 
 // Runs the whole suite from folders named like a normal clone. The guard stops the copy from copying itself again.

@@ -894,6 +894,11 @@ mark.replacement-token {
   font-weight: 800;
 }
 
+/* Shown only on paper, where the raw prompt pane is replaced by this one line. */
+.print-note {
+  display: none;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -1250,14 +1255,27 @@ td:last-child {
     color: #111111;
   }
 
+  /* Paper carries only the scrubbed prompt and the ledger. The raw prompt pane, its heading, and the legend that
+     describes its highlighting are left out, so no raw value can reach a printed page or a saved PDF. */
   .app-header,
   .input-panel,
   .rehydrate-panel,
   .export-panel,
   .scope-panel,
+  .pane-raw,
+  #rawPane,
+  #rawPaneHeading,
+  .legend,
   .btn,
   .skip-link {
     display: none !important;
+  }
+
+  .print-note {
+    display: block;
+    margin: 0 0 12pt;
+    color: #555555;
+    font-size: 10pt;
   }
 
   .app-shell {
