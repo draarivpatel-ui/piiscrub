@@ -505,6 +505,25 @@ test('fresh vault rescan rebuilds only mappings for values still in the prompt',
   const restored = engine.rehydrate(response, rescanned.vault);
   A.equal(restored.text, `Please reply to alpha@example.com or ${removed.replacement}.`);
   A.deepEqual(restored.unknownPlaceholders.map((item) => item.token), [removed.replacement]);
+
+  const reversed = engine.pseudonymize('Contact beta@example.net and alpha@example.com.');
+  const renumberedAlpha = reversed.findings.find((finding) => finding.value === 'alpha@example.com');
+  A.ok(renumberedAlpha);
+  A.equal(renumberedAlpha.replacement, '[EMAIL_2]');
+
+  const renumberedFreshVault = engine.createVault(null, 'pseudonymize');
+  const renumberedRescan = engine.scrub('Contact alpha@example.com.', {
+    mode: 'pseudonymize',
+    vault: renumberedFreshVault
+  });
+  const renumberedRebuild = renumberedRescan.findings.find((finding) => finding.value === 'alpha@example.com');
+  A.ok(renumberedRebuild);
+  A.equal(renumberedRebuild.replacement, '[EMAIL_1]');
+
+  const staleResponse = engine.rehydrate('Earlier answer used [EMAIL_2].', renumberedRescan.vault);
+  A.equal(staleResponse.text, 'Earlier answer used [EMAIL_2].');
+  A.equal(staleResponse.restoredCount, 0);
+  A.deepEqual(staleResponse.unknownPlaceholders.map((item) => item.token), ['[EMAIL_2]']);
 });
 
 test('round trip remains exact for multiline punctuation-heavy input', () => {
@@ -828,7 +847,7 @@ test('service worker is offline-first, local-only, and safely skipped on direct 
   const app = readProjectFile('src/app.js');
   A.match(sw, /caches\.open/);
   A.match(sw, /cache\.addAll/);
-  A.match(sw, /CACHE_PREFIX\}v3`/, 'asset changes require a cache-version bump');
+  A.match(sw, /CACHE_PREFIX\}v4`/, 'asset changes require a cache-version bump');
   A.match(sw, /url\.origin !== self\.location\.origin/);
   A.match(sw, /event\.request\.method !== 'GET'/);
   A.match(app, /\^https\?:\$/);
@@ -1014,11 +1033,14 @@ test('policy files saved before the name detector still restore', () => {
   A.equal(engine.restorePolicy(older).enabled.PERSON_NAME, true);
 });
 
-test('reset vault confirmation explains the immediate rescan and raw vault limit', () => {
+test('reset vault confirmation explains renumbering, mode limits, and raw vault export need', () => {
   const app = readProjectFile('src/app.js');
-  A.match(app, /immediate rescan rebuilds mappings for detected values still in the loaded prompt/);
-  A.match(app, /values no longer present in that prompt will not rehydrate unless you saved a raw vault export/);
+  A.match(app, /If the prompt and detector settings are unchanged, pseudonymize mode rebuilds the same token numbers/);
+  A.match(app, /Added, removed, or reordered values can renumber placeholders/);
+  A.match(app, /mask or redact modes create no vault mappings/);
+  A.match(app, /Export a raw vault JSON first if you need to rehydrate earlier responses/);
   A.notMatch(app, /Existing placeholder mappings will no longer rehydrate/);
+  A.notMatch(app, /immediate rescan rebuilds mappings for detected values still in the loaded prompt/);
 });
 
 test('UI makes no safety promise and does not store the prompt by default', () => {

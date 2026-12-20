@@ -596,7 +596,7 @@
   }
 
   function resetVault() {
-    const approved = window.confirm('Reset the local session vault? The immediate rescan rebuilds mappings for detected values still in the loaded prompt. Mappings for values no longer present in that prompt will not rehydrate unless you saved a raw vault export.');
+    const approved = window.confirm('Reset the local session vault? If the prompt and detector settings are unchanged, pseudonymize mode rebuilds the same token numbers. Added, removed, or reordered values can renumber placeholders, and mask or redact modes create no vault mappings. Export a raw vault JSON first if you need to rehydrate earlier responses.');
     if (!approved) return;
     state.vault = engine.createVault(null, collectPolicy().mode);
     scanAndRender();
