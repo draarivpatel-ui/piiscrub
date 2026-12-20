@@ -881,7 +881,7 @@ test('service worker is offline-first, local-only, and safely skipped on direct 
   A.match(sw, /cache\.addAll/);
   const cachePrefix = (sw.match(/const CACHE_PREFIX = '([^']+)'/) || [])[1];
   const cacheVersion = (sw.match(/const CACHE_NAME = `\$\{CACHE_PREFIX\}v(\d+)`;/) || [])[1];
-  A.equal(`${cachePrefix}v${cacheVersion}`, 'piiscrub-frontier26-v7');
+  A.equal(`${cachePrefix}v${cacheVersion}`, 'piiscrub-frontier26-v8');
   A.match(sw, /url\.origin !== self\.location\.origin/);
   A.match(sw, /event\.request\.method !== 'GET'/);
   A.match(app, /\^https\?:\$/);
@@ -914,7 +914,7 @@ test('UI contains the required split viewer, chart, pipeline, rehydration tester
   for (const id of [
     'rawPane', 'scrubbedPane', 'categoryChart', 'frameworkBadges', 'rehydrateInput',
     'rehydrateOutput', 'customTermsInput', 'detectorGrid', 'csvBtn', 'markdownBtn',
-    'policyBtn', 'safeVaultBtn', 'rawVaultBtn', 'restoreVaultBtn', 'restoreVaultInput'
+    'policyBtn', 'safeVaultBtn', 'rawVaultBtn', 'restoreVaultBtn', 'restoreVaultInput', 'printLeftover'
   ]) {
     A.match(index, new RegExp(`id="${id}"`), id);
   }
@@ -1427,6 +1427,11 @@ test('page copy matches the widened detectors and the altered placeholder handli
   A.match(readme, /labelled passwords/);
   A.match(readme, /raw prompt is (?:not|never) (?:part of|printed)/i);
   A.match(readme, /Left after scrubbing/);
+  A.match(readme, /heads its column in a table, so a date under a `Date of birth` header is replaced however wide the table is/);
+  A.match(readme, /every other place that writes the same day is replaced too/);
+  A.match(readme, /in the warnings box, in the Markdown brief, and on the printout as "Left after scrubbing"/);
+  A.match(readme, /the categories left are named on paper too/);
+  A.match(readme, /A birth date written with neither clue is left alone, so add it as a custom term\./);
 });
 
 test('a secret label is found wherever it ends, including inside a longer setting name', () => {
@@ -1629,6 +1634,215 @@ test('the scrubbed pane on the page and on paper carries no raw value from a lat
       }
     }
   }
+});
+
+// The header of this table ends 88 characters before its date, which is further than the 72 characters the context
+// rule reads, and no other birth word is near the date. Only the header can show that the date is a birth date.
+const WIDE_DOB_TABLE = [
+  'Patient identifier,Full name,Date of birth,Contact number,Email address,Home address,Insurance member id,Notes',
+  'RX-4471,Jane Smith,03/14/1985,(312) 555-0147,mira.chen@example.com,500 Howard Street, San Francisco,BCBS-998877,Call in the morning'
+].join('\n');
+// Four columns stand before the date column and four cells before each date, which keeps the header's birth word
+// out of reach of the context rule in every table built from them.
+const TABLE_LEAD = ['Insurance member id', 'Contact number', 'Email address', 'Group plan'];
+const TABLE_ROW_LEAD = ['BCBS-998877', '(312) 555-0147', 'mira.chen@example.com', 'BCBS-998877'];
+
+function delimitedTable(delimiter, header, rows) {
+  const line = (cells) => (delimiter === '|' ? `| ${cells.join(' | ')} |` : cells.join(delimiter));
+  const lines = [line(header)];
+  if (delimiter === '|') lines.push(line(header.map(() => '---')));
+  for (const row of rows) lines.push(line(row));
+  return lines.join('\n');
+}
+
+function birthDates(text) {
+  return scanFindings(text).filter((finding) => finding.type === 'DATE_OF_BIRTH').map((finding) => [finding.value, finding.details.basis, finding.details.isoDate]);
+}
+
+test('a date under a birth date header is a birth date however wide the table is', () => {
+  const head = 'Patient identifier,Full name,Date of birth,Contact number,Email address,Home address,Insurance member id,Notes\nRX-4471,Jane Smith,';
+  const rest = ',BCBS-998877,Call in the morning';
+  const scrubbed = {
+    pseudonymize: `${head}[DOB_1],[PHONE_1],[EMAIL_1],[ADDRESS_1]${rest}`,
+    mask: `${head}**/**/1985,***-***-0147,m***@example.com,[MASKED:STREET_ADDRESS]${rest}`,
+    redact: `${head}[REDACTED:DATE_OF_BIRTH],[REDACTED:PHONE],[REDACTED:EMAIL],[REDACTED:STREET_ADDRESS]${rest}`
+  };
+  const spans = [
+    ['DATE_OF_BIRTH', 130, 140, '03/14/1985'],
+    ['PHONE', 141, 155, '(312) 555-0147'],
+    ['EMAIL', 156, 177, 'mira.chen@example.com'],
+    ['STREET_ADDRESS', 178, 210, '500 Howard Street, San Francisco']
+  ];
+  for (const mode of engine.MODE_ORDER) {
+    const report = engine.scrub(WIDE_DOB_TABLE, { mode });
+    A.equal(report.scrubbedText, scrubbed[mode], mode);
+    A.deepEqual(findingSpans(report), spans, mode);
+    A.equal(paneText(WIDE_DOB_TABLE, report.findings), pagePane.escapeHtml(report.scrubbedText), mode);
+    A.equal(report.compliance.residualRiskScore, 0, mode);
+    A.deepEqual(report.warnings, [], mode);
+  }
+  A.deepEqual(birthDates(WIDE_DOB_TABLE), [['03/14/1985', 'column', '1985-03-14']]);
+  const wide = engine.pseudonymize(WIDE_DOB_TABLE);
+  A.deepEqual(wide.vault.entries.map((entry) => entry.value), ['03/14/1985', '(312) 555-0147', 'mira.chen@example.com', '500 Howard Street, San Francisco']);
+  A.equal(engine.rehydrate(wide.scrubbedText, wide.vault).text, WIDE_DOB_TABLE);
+
+  const wideHeader = [...TABLE_LEAD, 'Date of birth', 'Notes,Visit notes'];
+  const row = (date) => [...TABLE_ROW_LEAD, date, 'Call in the morning'];
+  const tables = [
+    ['commas', delimitedTable(',', wideHeader, [row('03/14/1985')]), '03/14/1985'],
+    ['tabs', delimitedTable('\t', wideHeader, [row('03/14/1985')]), '03/14/1985'],
+    ['semicolons', delimitedTable(';', wideHeader, [row('03/14/1985')]), '03/14/1985'],
+    ['pipes', delimitedTable('|', wideHeader, [row('03/14/1985')]), '03/14/1985'],
+    ['an owner word and a note in brackets', delimitedTable(',', [...TABLE_LEAD, 'patient DOB (DD/MM/YYYY)', 'Notes,Visit notes'], [row('03/14/1985')]), '03/14/1985'],
+    ['the mark of a required field', delimitedTable(',', [...TABLE_LEAD, 'Birth date:*', 'Notes,Visit notes'], [row('1985-03-14')]), '1985-03-14'],
+    ['capitals', delimitedTable(',', [...TABLE_LEAD, 'DATE OF BIRTH', 'Notes,Visit notes'], [row('03/14/1985')]), '03/14/1985'],
+    ['quoted cells', delimitedTable(',', [...TABLE_LEAD, 'Full name', 'Date of birth', 'Notes'], [['BCBS-998877', '(312) 555-0147', 'mira.chen@example.com', 'BCBS-998877', '"Smith, Jane"', '"03/14/1985"', 'Call in the morning']]), '03/14/1985']
+  ];
+  for (const [name, input, date] of tables) {
+    const found = birthDates(input);
+    A.deepEqual(found.map((item) => item[0]), [date], name);
+    A.deepEqual(found.map((item) => item.slice(1)), [['column', '1985-03-14']], name);
+    for (const mode of engine.MODE_ORDER) {
+      const report = engine.scrub(input, { mode });
+      A.equal(report.scrubbedText.includes(date), false, `${mode}: ${name}`);
+      A.equal(report.compliance.residualRiskScore, 0, `${mode}: ${name}`);
+      A.deepEqual(report.warnings, [], `${mode}: ${name}`);
+      A.equal(paneText(input, report.findings), pagePane.escapeHtml(report.scrubbedText), `${mode}: ${name}`);
+    }
+    const report = engine.pseudonymize(input);
+    A.equal(engine.rehydrate(report.scrubbedText, report.vault).text, input, name);
+  }
+
+  // A row counts only when its cell holds the date and nothing else, and an empty line ends the table.
+  const rows = [row('03/14/1985'), row('02/30/1990'), row(''), row('15-Mar-1985 at noon'), [], row('04/01/2026')];
+  const several = `${wideHeader.join(',')}\r\n${rows.map((cells) => cells.join(',')).join('\r\n')}`;
+  A.deepEqual(birthDates(several), [['03/14/1985', 'column', '1985-03-14']]);
+  const lines = engine.pseudonymize(several).scrubbedText.split('\r\n');
+  A.equal(lines[1], 'BCBS-998877,[PHONE_1],[EMAIL_1],BCBS-998877,[DOB_1],Call in the morning');
+  A.equal(lines[4], 'BCBS-998877,[PHONE_1],[EMAIL_1],BCBS-998877,15-Mar-1985 at noon,Call in the morning');
+  A.equal(lines[6], 'BCBS-998877,[PHONE_1],[EMAIL_1],BCBS-998877,04/01/2026,Call in the morning');
+});
+
+test('a birth date is replaced wherever the same day is written again', () => {
+  // The second date lies 172 characters after the only birth word, far out of reach of the context rule.
+  const head = 'Date of birth: ';
+  const middle = '. The patient has been registered at the Riverside clinic since 2019 and prefers morning appointments whenever possible. Please confirm that the appointment on ';
+  const end = ' is booked.';
+  const repeated = `${head}03/14/1985${middle}03/14/1985${end}`;
+  const scrubbed = {
+    pseudonymize: `${head}[DOB_1]${middle}[DOB_1]${end}`,
+    mask: `${head}**/**/1985${middle}**/**/1985${end}`,
+    redact: `${head}[REDACTED:DATE_OF_BIRTH]${middle}[REDACTED:DATE_OF_BIRTH]${end}`
+  };
+  const spans = [['DATE_OF_BIRTH', 15, 25, '03/14/1985'], ['DATE_OF_BIRTH', 185, 195, '03/14/1985']];
+  for (const mode of engine.MODE_ORDER) {
+    const report = engine.scrub(repeated, { mode });
+    A.equal(report.scrubbedText, scrubbed[mode], mode);
+    A.deepEqual(findingSpans(report), spans, mode);
+    A.equal(paneText(repeated, report.findings), pagePane.escapeHtml(report.scrubbedText), mode);
+    A.equal(report.compliance.residualRiskScore, 0, mode);
+    A.deepEqual(report.warnings, [], mode);
+  }
+  A.deepEqual(birthDates(repeated), [['03/14/1985', 'context', '1985-03-14'], ['03/14/1985', 'repeat', '1985-03-14']]);
+  const same = engine.pseudonymize(repeated);
+  // The same written form keeps one placeholder, so the model still reads one date.
+  A.deepEqual(same.vault.entries.map((entry) => [entry.token, entry.value]), [['[DOB_1]', '03/14/1985']]);
+  A.equal(engine.rehydrate(same.scrubbedText, same.vault).text, repeated);
+
+  // Another form of the same day is replaced as well.
+  const forms = 'DOB: 03/14/1985. The patient prefers morning appointments whenever possible at the Riverside clinic. The visit is on 14 March 1985, the letter is dated 1985-03-14, and the form says 03/14/85.';
+  const found = birthDates(forms);
+  A.deepEqual(found.map((item) => [item[0], item[1]]), [
+    ['03/14/1985', 'context'], ['14 March 1985', 'repeat'], ['1985-03-14', 'repeat'], ['03/14/85', 'repeat']
+  ]);
+  A.deepEqual(found.map((item) => item[2]), ['1985-03-14', '1985-03-14', '1985-03-14', '1985-03-14']);
+  const otherForms = engine.pseudonymize(forms);
+  A.equal(otherForms.scrubbedText, 'DOB: [DOB_1]. The patient prefers morning appointments whenever possible at the Riverside clinic. The visit is on [DOB_2], the letter is dated [DOB_3], and the form says [DOB_4].');
+  A.equal(engine.rehydrate(otherForms.scrubbedText, otherForms.vault).text, forms);
+
+  // A date written before its birth word is a repeat as well.
+  const before = 'The appointment on 03/14/1985 is booked. The patient prefers morning appointments whenever possible at the Riverside clinic. Date of birth: 03/14/1985.';
+  A.deepEqual(birthDates(before).map((item) => item[1]), ['repeat', 'context']);
+  A.equal(engine.pseudonymize(before).scrubbedText, 'The appointment on [DOB_1] is booked. The patient prefers morning appointments whenever possible at the Riverside clinic. Date of birth: [DOB_1].');
+
+  // Only the same day is repeated.
+  const otherDay = 'DOB: 03/14/1985. The patient prefers morning appointments whenever possible at the Riverside clinic. The visit is on 03/15/1985.';
+  A.deepEqual(birthDates(otherDay).map((item) => item[0]), ['03/14/1985']);
+  A.match(engine.pseudonymize(otherDay).scrubbedText, /The visit is on 03\/15\/1985\.$/);
+});
+
+test('dates with no birth word near them and none above their column are left alone', () => {
+  const wideHeader = [...TABLE_LEAD, 'Date of birth', 'Notes,Visit notes'];
+  const row = (date) => [...TABLE_ROW_LEAD, date, 'Call in the morning'];
+  const reminder = 'Please confirm that the appointment is booked and then send the reminder on time.';
+  const numericDates = (text) => text.match(/\b\d{1,2}[./-]\d{1,2}[./-](?:\d{2}|\d{4})\b|\b\d{4}[-/]\d{1,2}[-/]\d{1,2}\b/g) || [];
+  const ordinary = [
+    // The same day twice, but never as a birth date.
+    'Renewal date 03/14/1985 and again on 03/14/1985.',
+    // The wide table with a header that is not a birth date header.
+    WIDE_DOB_TABLE.replace('Date of birth', 'Visit date'),
+    // Cells that end with a birth word but have a word before it that does not name a person.
+    `A note, her birthday\n${reminder},03/14/1985`,
+    `Some notes, thanks for the birthday\n${reminder},03/14/1985`,
+    // A header that goes on after its birth word.
+    `${[...TABLE_LEAD, 'DOB on file', 'Notes,Visit notes'].join(',')}\n${row('03/14/1985').join(',')}`,
+    // An empty line ends the table, and the header is then too far from the date.
+    `${wideHeader.join(',')}\n\n${row('04/01/2026').join(',')}`,
+    'entry 1985-03-14 ok\nentry 1985-03-14 ok\n',
+    'The appointment on 03/14/1985 is booked. The patient prefers morning appointments whenever possible at the Riverside clinic. DOB is not available.',
+    engine.STARTER_DOCUMENTS[4].text
+  ];
+  for (const text of ordinary) {
+    A.deepEqual(valuesFor(text, 'DATE_OF_BIRTH'), [], text.slice(0, 60));
+    for (const mode of engine.MODE_ORDER) {
+      const report = engine.scrub(text, { mode });
+      for (const date of numericDates(text)) A.ok(report.scrubbedText.includes(date), `${mode}: ${date} is replaced in ${text.slice(0, 40)}`);
+      A.equal(report.warnings.some((warning) => warning.startsWith('Left after scrubbing')), false, `${mode}: ${text.slice(0, 40)}`);
+    }
+  }
+  const visitDateTable = engine.pseudonymize(WIDE_DOB_TABLE.replace('Date of birth', 'Visit date')).scrubbedText;
+  A.equal(visitDateTable, 'Patient identifier,Full name,Visit date,Contact number,Email address,Home address,Insurance member id,Notes\nRX-4471,Jane Smith,03/14/1985,[PHONE_1],[EMAIL_1],[ADDRESS_1],BCBS-998877,Call in the morning');
+  // The same cell is a header when a word such as "patient" comes before the birth word.
+  A.deepEqual(birthDates(`A note, patient birthday\n${reminder},03/14/1985`).map((item) => [item[0], item[1]]), [['03/14/1985', 'column']]);
+});
+
+test('the printout names what is left after scrubbing, and that line carries no value', () => {
+  const css = readProjectFile('styles.css');
+  const index = readProjectFile('index.html');
+  const app = readProjectFile('src/app.js');
+  const start = css.indexOf('@media print {');
+  const screen = css.slice(0, start);
+  const print = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, '');
+  A.match(screen, /\.print-leftover \{\s*display: none;/);
+  A.match(print, /\.print-leftover:not\(\[hidden\]\) \{\s*display: block;/);
+  // No print rule shows the line while it is hidden.
+  for (const rule of print.match(/[^{}]+\{[^{}]*\}/g) || []) {
+    if (rule.includes('.print-leftover') && /display:\s*block/.test(rule)) A.match(rule, /:not\(\[hidden\]\)/);
+  }
+  A.match(index, /<p class="print-leftover" id="printLeftover" hidden><\/p>/);
+  // It stands beside the print note in the split panel, which stays on paper, and not in the panels that are left out.
+  const splitPanel = /<section class="panel split-panel"[\s\S]*?<\/section>/.exec(index);
+  A.match(splitPanel[0], /id="printLeftover"/);
+  for (const name of ['input-panel', 'rehydrate-panel', 'export-panel']) {
+    A.notMatch(new RegExp(`<section class="panel ${name}"[\\s\\S]*?</section>`).exec(index)[0], /printLeftover/);
+  }
+  // The page fills it with the engine's leftover warning and hides it when there is none.
+  A.match(app, /const leftover = warnings\.filter\(\(warning\) => warning\.startsWith\('Left after scrubbing'\)\)\.join\(' '\);/);
+  A.match(app, /els\.printLeftover\.textContent = leftover;/);
+  A.match(app, /els\.printLeftover\.hidden = leftover\.length === 0;/);
+
+  // That warning names categories and counts only, so no value found in the prompt or left in it can reach paper.
+  const customTerms = [{ kind: 'regex', value: 'EMAIL', boundary: false }, { kind: 'regex', value: 'ADDRESS', boundary: false }];
+  const leftovers = [
+    [engine.scrub('Mail a@example.com at 5 Main Street.', { customTerms }), 'Left after scrubbing: 2 custom sensitive terms. Review the scrubbed prompt before sending it.'],
+    [engine.scrub('SSN 123-45-6789.', { customTerms: [{ kind: 'regex', value: 'SSN', boundary: false }] }), 'Left after scrubbing: 1 custom sensitive term. Review the scrubbed prompt before sending it.']
+  ];
+  for (const [report, warning] of leftovers) {
+    // The exact text above is the category names and their counts, so nothing of a value can be in it.
+    A.equal(report.warnings[0], warning);
+    for (const finding of report.findings) A.equal(warning.includes(finding.value), false);
+  }
+  A.deepEqual(engine.pseudonymize('Email a@example.com.').warnings, []);
 });
 
 // Runs the whole suite from folders named like a normal clone. The guard stops the copy from copying itself again.

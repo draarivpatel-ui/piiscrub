@@ -757,20 +757,162 @@
     return parsed !== null && validDateParts(parsed.year, parsed.month, parsed.day);
   }
 
+  // The words that mark a date as a birth date. The same words are the cue that may stand near a date in prose
+  // and the header that may stand above a column of a table.
+  const BIRTH_WORD_SOURCE = '(?:dob|date of birth|birthdate|birth date|birthday|born)';
+  const BIRTH_CONTEXT_RE = new RegExp(`\\b${BIRTH_WORD_SOURCE}\\b`, 'i');
+
   function contextSuggestsBirth(text, start, end) {
     const before = text.slice(Math.max(0, start - 72), start);
     const after = text.slice(end, Math.min(text.length, end + 56));
     const context = before + ' ' + after;
-    return /\b(?:dob|date of birth|birthdate|birth date|birthday|born)\b/i.test(context);
+    return BIRTH_CONTEXT_RE.test(context);
+  }
+
+  // A column of birth dates in a table is known by its header, so a date is found however wide the table is. A
+  // header is a line of at least two cells in which one cell is a birth word, with up to two words such as
+  // "patient" before it. A row is a line that follows the header before any empty line and whose cell in that
+  // column holds a date and nothing else.
+  const BIRTH_COLUMN_OWNER_SOURCE = "(?:(?:patient|student|employee|customer|client|user|member|person|child|dependent|applicant|insured|guardian|mother|father|spouse)(?:'s)?[ \\t]+){0,2}";
+  const BIRTH_COLUMN_LABEL_RE = new RegExp(`^${BIRTH_COLUMN_OWNER_SOURCE}${BIRTH_WORD_SOURCE}$`, 'i');
+  const WHOLE_DATE_RE = new RegExp(`^${DOB_DATE_RE.source}$`, 'i');
+  const TABLE_DELIMITERS = Object.freeze([',', '\t', ';', '|']);
+
+  // Returns the delimiter that splits a line into the most cells, or null when the line has none.
+  function tableDelimiter(line) {
+    let best = null;
+    let bestCount = 0;
+    for (const delimiter of TABLE_DELIMITERS) {
+      let count = 0;
+      for (let index = line.indexOf(delimiter); index !== -1; index = line.indexOf(delimiter, index + 1)) count += 1;
+      if (count > bestCount) {
+        best = delimiter;
+        bestCount = count;
+      }
+    }
+    return best;
+  }
+
+  // Splits a line into its cells, each with the place where it starts and ends in the whole text. A cell that
+  // starts with a quote mark keeps the delimiters inside it, and a doubled quote mark inside it stands for one.
+  function tableCells(line, delimiter, base) {
+    const cells = [];
+    let start = 0;
+    let quoted = false;
+    for (let index = 0; index < line.length; index += 1) {
+      const char = line.charAt(index);
+      if (char === delimiter && !quoted) {
+        cells.push({ start: base + start, end: base + index });
+        start = index + 1;
+      } else if (char === '"') {
+        if (quoted) {
+          if (line.charAt(index + 1) === '"') index += 1;
+          else quoted = false;
+        } else if (line.slice(start, index).trim() === '') {
+          quoted = true;
+        }
+      }
+    }
+    cells.push({ start: base + start, end: base + line.length });
+    return cells;
+  }
+
+  // Reads one cell: the text between its quote marks, if it has any, with the spaces taken off.
+  function cellText(text, cell) {
+    let value = text.slice(cell.start, cell.end).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1).replace(/""/g, '"').trim();
+    return value;
+  }
+
+  // Returns where a cell holds its date, or null when the cell holds anything but one date.
+  function cellDate(text, cell) {
+    const value = cellText(text, cell);
+    if (!WHOLE_DATE_RE.test(value) || !validDateOfBirth(value)) return null;
+    const start = text.indexOf(value, cell.start);
+    return { start, end: start + value.length };
+  }
+
+  // Tells whether a cell is the header of a column of birth dates. The asterisk of a required field and a note in
+  // brackets or after a colon, such as "DOB (YYYY-MM-DD):", are not part of the header.
+  function isBirthColumnLabel(text, cell) {
+    const value = cellText(text, cell).replace(/\*+/g, '').replace(/(?:\([^()]*\)|:)+[ \t]*$/, '').trim();
+    return BIRTH_COLUMN_LABEL_RE.test(value);
+  }
+
+  function birthColumnDates(text) {
+    const dates = [];
+    // The column of birth dates of the table the line is in. It lasts until the next empty line.
+    let header = null;
+    let offset = 0;
+    for (const line of text.split('\n')) {
+      const base = offset;
+      offset += line.length + 1;
+      const body = line.endsWith('\r') ? line.slice(0, -1) : line;
+      if (/^\s*$/.test(body)) {
+        header = null;
+        continue;
+      }
+      const delimiter = tableDelimiter(body);
+      let cells = null;
+      if (header) {
+        // A line without the delimiter is one cell, so it can hold a date of the first column only.
+        if (delimiter === header.delimiter) cells = tableCells(body, delimiter, base);
+        else if (!delimiter) cells = [{ start: base, end: base + body.length }];
+        if (cells && cells.length > header.column) {
+          const date = cellDate(text, cells[header.column]);
+          if (date) dates.push(date);
+        }
+      }
+      if (!cells) cells = delimiter ? tableCells(body, delimiter, base) : null;
+      if (cells && cells.length > 1) {
+        const column = cells.findIndex((cell) => isBirthColumnLabel(text, cell));
+        if (column !== -1) header = { delimiter, column };
+      }
+    }
+    return dates;
   }
 
   function detectDatesOfBirth(text) {
-    return collectRegex(text, DOB_DATE_RE, 'DATE_OF_BIRTH', (source, start, end, value) => {
-      return hasAlphaNumericBoundary(source, start, end) && validDateOfBirth(value) && contextSuggestsBirth(source, start, end);
-    }, (value) => {
-      const parsed = parseDateCandidate(value);
-      return { isoDate: parsed ? `${String(parsed.year).padStart(4, '0')}-${String(parsed.month).padStart(2, '0')}-${String(parsed.day).padStart(2, '0')}` : '' };
+    const candidates = collectRegex(text, DOB_DATE_RE, 'DATE_OF_BIRTH', (source, start, end, value) => {
+      return hasAlphaNumericBoundary(source, start, end) && validDateOfBirth(value);
     });
+    if (candidates.length === 0) return candidates;
+
+    // A date is a birth date when a birth word stands near it or when it lies in a column of birth dates.
+    const column = new Set();
+    if (BIRTH_CONTEXT_RE.test(text)) {
+      for (const date of birthColumnDates(text)) column.add(`${date.start}:${date.end}`);
+    }
+    const bases = candidates.map((candidate) => {
+      if (contextSuggestsBirth(text, candidate.start, candidate.end)) return 'context';
+      return column.size > 0 && column.has(`${candidate.start}:${candidate.end}`) ? 'column' : '';
+    });
+
+    // A date that is a birth date in one place is a birth date wherever else it is written, in the same form or
+    // in another form of the same day, as a name is reported in every place it is repeated. The day is read once
+    // for each written form, and only once a birth date has been found.
+    const days = new Map();
+    const dayOf = (value) => {
+      let day = days.get(value);
+      if (day === undefined) {
+        const parsed = parseDateCandidate(value);
+        day = parsed ? `${String(parsed.year).padStart(4, '0')}-${String(parsed.month).padStart(2, '0')}-${String(parsed.day).padStart(2, '0')}` : '';
+        days.set(value, day);
+      }
+      return day;
+    };
+    const known = new Set();
+    candidates.forEach((candidate, index) => {
+      if (bases[index]) known.add(dayOf(candidate.value));
+    });
+    const found = [];
+    candidates.forEach((candidate, index) => {
+      const basis = bases[index] || (known.has(dayOf(candidate.value)) ? 'repeat' : '');
+      if (!basis) return;
+      candidate.details = { isoDate: dayOf(candidate.value), basis };
+      found.push(candidate);
+    });
+    return found;
   }
 
   function ibanCheck(value) {

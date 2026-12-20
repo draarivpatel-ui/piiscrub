@@ -53,7 +53,7 @@
     'ledgerEmpty', 'ledgerCount', 'rehydrateInput', 'rehydrateBtn', 'rehydrateOutput',
     'unknownList', 'vaultStatus', 'resetVaultBtn', 'csvBtn', 'markdownBtn', 'policyBtn',
     'safeVaultBtn', 'rawVaultBtn', 'restoreVaultBtn', 'restoreVaultInput', 'exportStatus', 'themeBtn', 'themeLabel',
-    'printBtn', 'storageStatusText', 'serviceWorkerStatus', 'policyWarnings',
+    'printBtn', 'storageStatusText', 'serviceWorkerStatus', 'policyWarnings', 'printLeftover',
     'scrubbedNoteDesktop', 'scrubbedNoteMobile'
   ];
 
@@ -456,6 +456,10 @@
       els.policyWarnings.appendChild(item);
     }
     els.policyWarnings.hidden = warnings.length === 0;
+    // The warnings box is left out of the printout, so what is still found after scrubbing is named on paper here.
+    const leftover = warnings.filter((warning) => warning.startsWith('Left after scrubbing')).join(' ');
+    els.printLeftover.textContent = leftover;
+    els.printLeftover.hidden = leftover.length === 0;
   }
 
   function renderVaultStatus(extra) {
