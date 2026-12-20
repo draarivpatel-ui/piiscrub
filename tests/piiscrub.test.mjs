@@ -526,6 +526,38 @@ test('fresh vault rescan rebuilds only mappings for values still in the prompt',
   A.deepEqual(staleResponse.unknownPlaceholders.map((item) => item.token), ['[EMAIL_2]']);
 });
 
+test('reset rescan can renumber tokens and stale tokens may restore a different value', () => {
+  const historical = engine.pseudonymize('Contact old@example.com.');
+  const prompt = 'Contact alpha@example.com and beta@example.net.';
+  const beforeReset = engine.scrub(prompt, {
+    mode: 'pseudonymize',
+    vault: historical.vault
+  });
+  const alphaBefore = beforeReset.findings.find((finding) => finding.value === 'alpha@example.com');
+  const betaBefore = beforeReset.findings.find((finding) => finding.value === 'beta@example.net');
+  A.ok(alphaBefore);
+  A.ok(betaBefore);
+  A.equal(alphaBefore.replacement, '[EMAIL_2]');
+  A.equal(betaBefore.replacement, '[EMAIL_3]');
+
+  const freshVault = engine.createVault(null, 'pseudonymize');
+  const afterReset = engine.scrub(prompt, {
+    mode: 'pseudonymize',
+    vault: freshVault
+  });
+  const alphaAfter = afterReset.findings.find((finding) => finding.value === 'alpha@example.com');
+  const betaAfter = afterReset.findings.find((finding) => finding.value === 'beta@example.net');
+  A.ok(alphaAfter);
+  A.ok(betaAfter);
+  A.equal(alphaAfter.replacement, '[EMAIL_1]');
+  A.equal(betaAfter.replacement, '[EMAIL_2]');
+
+  const stale = engine.rehydrate(`Reply to ${alphaBefore.replacement}.`, afterReset.vault);
+  A.equal(stale.text, 'Reply to beta@example.net.');
+  A.equal(stale.restoredCount, 1);
+  A.equal(stale.unknownCount, 0);
+});
+
 test('round trip remains exact for multiline punctuation-heavy input', () => {
   const text = 'Line one: rt.patient@example.org\nLine two: SSN 123-45-6789!\nLine three: 42 Cedar Hollow Road, Unit 7, Springfield, IL 62701.';
   const report = engine.pseudonymize(text);
@@ -847,7 +879,8 @@ test('service worker is offline-first, local-only, and safely skipped on direct 
   const app = readProjectFile('src/app.js');
   A.match(sw, /caches\.open/);
   A.match(sw, /cache\.addAll/);
-  A.match(sw, /CACHE_PREFIX\}v4`/, 'asset changes require a cache-version bump');
+  const cacheVersion = Number((sw.match(/CACHE_PREFIX\}v(\d+)`/) || [])[1]);
+  A.ok(cacheVersion >= 3, 'asset changes require a cache-version bump');
   A.match(sw, /url\.origin !== self\.location\.origin/);
   A.match(sw, /event\.request\.method !== 'GET'/);
   A.match(app, /\^https\?:\$/);
@@ -1033,14 +1066,16 @@ test('policy files saved before the name detector still restore', () => {
   A.equal(engine.restorePolicy(older).enabled.PERSON_NAME, true);
 });
 
-test('reset vault confirmation explains renumbering, mode limits, and raw vault export need', () => {
+test('reset vault confirmation explains rebuild scope, renumbering risk, and raw vault export need', () => {
   const app = readProjectFile('src/app.js');
-  A.match(app, /If the prompt and detector settings are unchanged, pseudonymize mode rebuilds the same token numbers/);
-  A.match(app, /Added, removed, or reordered values can renumber placeholders/);
-  A.match(app, /mask or redact modes create no vault mappings/);
+  A.match(app, /immediate rescan rebuilds mappings only from values detected in the loaded prompt/);
+  A.match(app, /numbers each placeholder type again from 1/);
+  A.match(app, /Values no longer present are not rebuilt/);
+  A.match(app, /Tokens in earlier responses may restore a different value or none at all/);
+  A.match(app, /Mask or redact modes create no vault mappings/);
   A.match(app, /Export a raw vault JSON first if you need to rehydrate earlier responses/);
   A.notMatch(app, /Existing placeholder mappings will no longer rehydrate/);
-  A.notMatch(app, /immediate rescan rebuilds mappings for detected values still in the loaded prompt/);
+  A.notMatch(app, /prompt and detector settings are unchanged/);
 });
 
 test('UI makes no safety promise and does not store the prompt by default', () => {

@@ -460,7 +460,7 @@
 
   function renderVaultStatus(extra) {
     const count = state.vault && Array.isArray(state.vault.entries) ? state.vault.entries.length : 0;
-    els.vaultStatus.textContent = `Vault entries: ${count}${extra ? ` · ${extra}` : ''}`;
+    els.vaultStatus.textContent = `Vault entries: ${count}${extra ? ` | ${extra}` : ''}`;
   }
 
   function setExportStatus(message, kind) {
@@ -596,7 +596,7 @@
   }
 
   function resetVault() {
-    const approved = window.confirm('Reset the local session vault? If the prompt and detector settings are unchanged, pseudonymize mode rebuilds the same token numbers. Added, removed, or reordered values can renumber placeholders, and mask or redact modes create no vault mappings. Export a raw vault JSON first if you need to rehydrate earlier responses.');
+    const approved = window.confirm('Reset the local session vault? The immediate rescan rebuilds mappings only from values detected in the loaded prompt and numbers each placeholder type again from 1. Values no longer present are not rebuilt. Tokens in earlier responses may restore a different value or none at all. Mask or redact modes create no vault mappings. Export a raw vault JSON first if you need to rehydrate earlier responses.');
     if (!approved) return;
     state.vault = engine.createVault(null, collectPolicy().mode);
     scanAndRender();
