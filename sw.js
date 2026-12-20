@@ -2,7 +2,7 @@
 'use strict';
 
 const CACHE_PREFIX = 'piiscrub-frontier26-';
-const CACHE_NAME = `${CACHE_PREFIX}v5`;
+const CACHE_NAME = `${CACHE_PREFIX}v6`;
 const CORE_ASSETS = [
   './index.html',
   './styles.css',
@@ -11,11 +11,12 @@ const CORE_ASSETS = [
   './manifest.webmanifest',
   './favicon.svg'
 ];
+const PRECACHE_REQUESTS = CORE_ASSETS.map((url) => new Request(url, { cache: 'reload' }));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(CORE_ASSETS))
+      .then((cache) => cache.addAll(PRECACHE_REQUESTS))
       .then(() => self.skipWaiting())
   );
 });

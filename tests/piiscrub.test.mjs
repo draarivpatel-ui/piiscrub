@@ -879,13 +879,20 @@ test('service worker is offline-first, local-only, and safely skipped on direct 
   const app = readProjectFile('src/app.js');
   A.match(sw, /caches\.open/);
   A.match(sw, /cache\.addAll/);
-  const cacheVersion = Number((sw.match(/CACHE_PREFIX\}v(\d+)`/) || [])[1]);
-  A.ok(cacheVersion >= 3, 'asset changes require a cache-version bump');
+  const cachePrefix = (sw.match(/const CACHE_PREFIX = '([^']+)'/) || [])[1];
+  const cacheVersion = (sw.match(/const CACHE_NAME = `\$\{CACHE_PREFIX\}v(\d+)`;/) || [])[1];
+  A.equal(`${cachePrefix}v${cacheVersion}`, 'piiscrub-frontier26-v6');
   A.match(sw, /url\.origin !== self\.location\.origin/);
   A.match(sw, /event\.request\.method !== 'GET'/);
   A.match(app, /\^https\?:\$/);
   A.match(app, /skipped for direct file open/);
   A.notMatch(sw, /https?:\/\//);
+});
+
+test('service worker install precaching bypasses the browser HTTP cache', () => {
+  const sw = readProjectFile('sw.js');
+  A.match(sw, /CORE_ASSETS\.map\(\(url\) => new Request\(url, \{ cache: 'reload' \}\)\)/);
+  A.match(sw, /cache\.addAll\(PRECACHE_REQUESTS\)/);
 });
 
 test('UI includes light and dark themes, print CSS, and responsive breakpoints down to small mobile widths', () => {
