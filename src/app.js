@@ -596,7 +596,7 @@
   }
 
   function resetVault() {
-    const approved = window.confirm('Reset the local session vault? Existing placeholder mappings will no longer rehydrate unless you saved a raw vault export.');
+    const approved = window.confirm('Reset the local session vault? The immediate rescan rebuilds mappings for detected values still in the loaded prompt. Mappings for values no longer present in that prompt will not rehydrate unless you saved a raw vault export.');
     if (!approved) return;
     state.vault = engine.createVault(null, collectPolicy().mode);
     scanAndRender();

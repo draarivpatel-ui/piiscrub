@@ -484,6 +484,29 @@ test('lossless round trip restores pseudonymized text exactly', () => {
   A.equal(restored.unknownCount, 0);
 });
 
+test('fresh vault rescan rebuilds only mappings for values still in the prompt', () => {
+  const original = engine.pseudonymize('Contact alpha@example.com and beta@example.net.');
+  const kept = original.findings.find((finding) => finding.value === 'alpha@example.com');
+  const removed = original.findings.find((finding) => finding.value === 'beta@example.net');
+  A.ok(kept);
+  A.ok(removed);
+
+  const freshVault = engine.createVault(null, 'pseudonymize');
+  const rescanned = engine.scrub('Contact alpha@example.com.', {
+    mode: 'pseudonymize',
+    vault: freshVault
+  });
+  const rebuilt = rescanned.findings.find((finding) => finding.value === 'alpha@example.com');
+  A.ok(rebuilt);
+  A.equal(rebuilt.replacement, kept.replacement);
+  A.equal(rescanned.vault.entries.length, 1);
+
+  const response = `Please reply to ${kept.replacement} or ${removed.replacement}.`;
+  const restored = engine.rehydrate(response, rescanned.vault);
+  A.equal(restored.text, `Please reply to alpha@example.com or ${removed.replacement}.`);
+  A.deepEqual(restored.unknownPlaceholders.map((item) => item.token), [removed.replacement]);
+});
+
 test('round trip remains exact for multiline punctuation-heavy input', () => {
   const text = 'Line one: rt.patient@example.org\nLine two: SSN 123-45-6789!\nLine three: 42 Cedar Hollow Road, Unit 7, Springfield, IL 62701.';
   const report = engine.pseudonymize(text);
@@ -805,6 +828,7 @@ test('service worker is offline-first, local-only, and safely skipped on direct 
   const app = readProjectFile('src/app.js');
   A.match(sw, /caches\.open/);
   A.match(sw, /cache\.addAll/);
+  A.match(sw, /CACHE_PREFIX\}v3`/, 'asset changes require a cache-version bump');
   A.match(sw, /url\.origin !== self\.location\.origin/);
   A.match(sw, /event\.request\.method !== 'GET'/);
   A.match(app, /\^https\?:\$/);
@@ -988,6 +1012,13 @@ test('policy files saved before the name detector still restore', () => {
   const older = JSON.parse(engine.exportPolicy({ mode: 'mask' }));
   delete older.policy.enabled.PERSON_NAME;
   A.equal(engine.restorePolicy(older).enabled.PERSON_NAME, true);
+});
+
+test('reset vault confirmation explains the immediate rescan and raw vault limit', () => {
+  const app = readProjectFile('src/app.js');
+  A.match(app, /immediate rescan rebuilds mappings for detected values still in the loaded prompt/);
+  A.match(app, /values no longer present in that prompt will not rehydrate unless you saved a raw vault export/);
+  A.notMatch(app, /Existing placeholder mappings will no longer rehydrate/);
 });
 
 test('UI makes no safety promise and does not store the prompt by default', () => {
