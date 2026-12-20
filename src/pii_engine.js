@@ -30,8 +30,12 @@
     'DATE_OF_BIRTH',
     'IBAN',
     'STREET_ADDRESS',
+    'PERSON_NAME',
     'CUSTOM_TERMS'
   ]);
+
+  // Detectors added after policy format 1 shipped. Older policy files lack these toggles, so they default to on.
+  const LATER_CATEGORIES = Object.freeze(['PERSON_NAME']);
 
   const CATEGORY_META = Object.freeze({
     EMAIL: Object.freeze({
@@ -106,6 +110,14 @@
       riskWeight: 22,
       frameworks: Object.freeze(['HIPAA Safe Harbor', 'GDPR'])
     }),
+    PERSON_NAME: Object.freeze({
+      type: 'PERSON_NAME',
+      label: 'Person name',
+      tokenLabel: 'NAME',
+      priority: 65,
+      riskWeight: 14,
+      frameworks: Object.freeze(['HIPAA Safe Harbor', 'GDPR'])
+    }),
     CUSTOM_TERMS: Object.freeze({
       type: 'CUSTOM_TERMS',
       label: 'Custom sensitive term',
@@ -119,10 +131,13 @@
   const MODE_ORDER = Object.freeze(['pseudonymize', 'mask', 'redact']);
 
   const EMAIL_RE = /[A-Za-z0-9](?:[A-Za-z0-9._%+-]{0,62}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+/g;
-  const NANP_PHONE_RE = /(?:\+?1[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}/g;
+  const NANP_PHONE_RE = /(?:\+?1[\s.-]?)?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}/g;
+  const COMPACT_NANP_PHONE_RE = /(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)|[2-9]\d{2})[ .-]?[2-9]\d{2}[ .-]?\d{4}/g;
   const INTERNATIONAL_PHONE_RE = /\+\d{1,3}(?:[\s.-]\d{1,4}){2,5}/g;
   const E164_PHONE_RE = /\+\d{8,15}/g;
   const SSN_RE = /\d{3}-\d{2}-\d{4}/g;
+  const LOOSE_SSN_RE = /\d{3}[ .-]?\d{2}[ .-]?\d{4}/g;
+  const SSN_CONTEXT_RE = /(?:^|[^A-Za-z0-9])(?:ssns?|ss\s?#|social\s+security|soc(?:ial)?\.?\s+sec)(?![A-Za-z])/i;
   const CARD_CANDIDATE_RE = /(?:\d[ -]?){12,18}\d/g;
   const IPV4_RE = /\d{1,3}(?:\.\d{1,3}){3}/g;
   const IBAN_COMPACT_RE = /\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b/gi;
@@ -134,6 +149,10 @@
     Object.freeze({ kind: 'OpenAI-style key', re: /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g }),
     Object.freeze({ kind: 'AWS access key id', re: /\bAKIA[0-9A-Z]{16}\b/g }),
     Object.freeze({ kind: 'GitHub personal access token', re: /\bghp_[A-Za-z0-9]{20,}\b/g }),
+    Object.freeze({ kind: 'GitHub fine-grained token', re: /\bgithub_pat_[A-Za-z0-9_]{20,}/g }),
+    Object.freeze({ kind: 'GitHub app or OAuth token', re: /\bgh[ousr]_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]{8,}){0,2}/g }),
+    Object.freeze({ kind: 'Slack token', re: /\b(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}/g }),
+    Object.freeze({ kind: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35,}/g }),
     Object.freeze({ kind: 'Stripe live secret key', re: /\bsk_live_[A-Za-z0-9]{16,}\b/g }),
     Object.freeze({ kind: 'JWT', re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g }),
     Object.freeze({ kind: 'Bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}\b/g })
@@ -245,6 +264,14 @@
     return (value.match(/\d/g) || []).length;
   }
 
+  // Unformatted digits need a stricter edge check so decimals and dashed identifiers are not read as phone numbers.
+  function hasPhoneBoundary(text, start, end) {
+    const before = text.slice(Math.max(0, start - 2), start);
+    const after = text.slice(end, end + 2);
+    if (text.charAt(start) !== '(' && /(?:[A-Za-z0-9_]|\d[.-])$/.test(before)) return false;
+    return !/^(?:[A-Za-z0-9_]|[.-]\d)/.test(after);
+  }
+
   function detectPhones(text) {
     const found = [];
     found.push(...collectRegex(text, NANP_PHONE_RE, 'PHONE', (source, start, end, value) => {
@@ -252,6 +279,10 @@
       const digits = digitCount(value);
       if (digits === 10) return true;
       return digits === 11 && value.replace(/\D/g, '').startsWith('1');
+    }, () => ({ format: 'North American' })));
+
+    found.push(...collectRegex(text, COMPACT_NANP_PHONE_RE, 'PHONE', (source, start, end) => {
+      return hasPhoneBoundary(source, start, end);
     }, () => ({ format: 'North American' })));
 
     found.push(...collectRegex(text, INTERNATIONAL_PHONE_RE, 'PHONE', (source, start, end, value) => {
@@ -269,7 +300,7 @@
   }
 
   function validSsn(value) {
-    const match = /^(\d{3})-(\d{2})-(\d{4})$/.exec(value);
+    const match = /^(\d{3})[ .-]?(\d{2})[ .-]?(\d{4})$/.exec(value);
     if (!match) return false;
     const area = Number(match[1]);
     const group = match[2];
@@ -280,10 +311,21 @@
     return true;
   }
 
+  function contextSuggestsSsn(text, start, end) {
+    const before = text.slice(Math.max(0, start - 64), start);
+    const after = text.slice(end, Math.min(text.length, end + 24));
+    return SSN_CONTEXT_RE.test(before) || SSN_CONTEXT_RE.test(after);
+  }
+
   function detectSsns(text) {
-    return collectRegex(text, SSN_RE, 'SSN', (source, start, end, value) => {
+    const found = collectRegex(text, SSN_RE, 'SSN', (source, start, end, value) => {
       return hasAlphaNumericBoundary(source, start, end) && validSsn(value);
     });
+    // Nine digits without dashes are ambiguous, so they count only next to an SSN label.
+    found.push(...collectRegex(text, LOOSE_SSN_RE, 'SSN', (source, start, end, value) => {
+      return hasAlphaNumericBoundary(source, start, end) && validSsn(value) && contextSuggestsSsn(source, start, end);
+    }));
+    return found;
   }
 
   function luhnCheck(value) {
@@ -449,6 +491,176 @@
     });
   }
 
+  /*
+   * Person names. This is a heuristic, not a name dictionary: a capitalized name is reported when a nearby cue
+   * (label, role, greeting, sign-off, verb) or a matching first.last email address says it is a person. Every other
+   * mention of a reported name is then reported too.
+   */
+  const NAME_WORD = "\\p{Lu}[\\p{L}\\p{M}]{1,40}(?:['\\u2019-]\\p{L}[\\p{L}\\p{M}]{0,40}){0,3}";
+  const NAME_PARTICLE = '(?:(?:de|del|della|da|di|du|la|le|van|von|der|den|bin|ibn|al|el)[ \\t]+){0,2}';
+  const NAME_GAP = '[ \\t]+';
+  const NAME_LEFT = '^|[^\\p{L}\\p{N}_]';
+
+  function nameSource(minWords) {
+    return `(?:${NAME_WORD}|\\p{Lu}\\.)(?:${NAME_GAP}${NAME_PARTICLE}(?:${NAME_WORD}|\\p{Lu}\\.?(?![\\p{L}\\p{N}]))){${minWords - 1},3}`;
+  }
+
+  // Cues ignore case while the name itself stays case-sensitive, so the i flag cannot be used.
+  function anyCase(words) {
+    return '(?:' + words.map((word) => word.replace(/[a-z]/g, (char) => `[${char.toUpperCase()}${char}]`).replace(/ /g, '[ \\t_-]?')).join('|') + ')';
+  }
+
+  const NAME_FIELD_OWNERS = anyCase([
+    'customer', 'patient', 'client', 'user', 'employee', 'member', 'guest', 'tenant', 'student', 'applicant',
+    'contact', 'account holder', 'card holder', 'caller', 'sender', 'recipient', 'beneficiary', 'guardian',
+    'parent', 'full', 'first', 'last', 'legal', 'preferred', 'given', 'family', 'middle', 'maiden'
+  ]);
+  const NAME_LABEL_END = '["\']?[ \\t]*[:=][ \\t]*["\']?';
+  const NAME_ROLES = anyCase([
+    'customer', 'patient', 'client', 'user', 'employee', 'member', 'guest', 'tenant', 'student', 'applicant',
+    'caller', 'sender', 'recipient', 'beneficiary', 'guardian', 'nurse', 'doctor', 'colleague', 'coworker', 'manager'
+  ]);
+  const NAME_ROLE_LABELS = anyCase([
+    'customer', 'patient', 'client', 'user', 'employee', 'member', 'guest', 'tenant', 'student', 'applicant',
+    'caller', 'sender', 'recipient', 'beneficiary', 'guardian', 'from', 'to', 'cc', 'attn', 'attention', 'contact',
+    'account holder', 'card holder', 'signed', 'signed by', 'signature', 'author', 'physician', 'doctor', 'provider',
+    'nurse', 'assigned to', 'prepared by', 'submitted by', 'requested by', 'reported by',
+    'manager', 'owner', 'reporter', 'responsible'
+  ]);
+  const NAME_VERBS = '(?:asked|asks|called|calls|said|says|wrote|writes|emailed|requested|requests|reported|reports|replied|complained|contacted|confirmed|told|signed|submitted|purchased|bought|ordered|paid|lives|lived|needs|wants|wanted|claims|claimed|stated|mentioned|presented|arrived|visited|received)';
+  const NAME_POSSESSIONS = '(?:account|order|card|phone|number|email|address|refund|invoice|record|records|chart|file|profile|ticket|request|password|salary|appointment|prescription|diagnosis|claim|case|home|birthday)';
+
+  const NAME_CUES = Object.freeze([
+    { before: `${NAME_FIELD_OWNERS}[ \\t_-]?[Nn](?:ame|AME)${NAME_LABEL_END}`, min: 1, caps: true },
+    { left: '^|[{,;(|]', before: `[ \\t]*["']?[Nn](?:ame|AME)${NAME_LABEL_END}`, min: 1, caps: true },
+    { before: `${NAME_ROLE_LABELS}${NAME_LABEL_END}`, min: 2, caps: true },
+    { before: `${NAME_ROLES}(?:[ \\t]+(?:named|called|is))?,?[ \\t]+`, min: 2 },
+    { before: '(?:[Mm]rs?|[Mm]s|[Mm]x|[Mm]iss|[Dd]r|[Pp]rof|[Pp]rofessor)\\.?[ \\t]+', min: 1 },
+    { before: `${anyCase(['hi', 'hello', 'hey', 'dear', 'good morning', 'good afternoon', 'good evening', 'thanks', 'thank you', 'cheers'])},?[ \\t]+`, min: 1 },
+    { before: `${anyCase(['my name is', 'name is'])}[ \\t]+`, min: 1 },
+    { before: `(?:[Ii][ \\t]+am|[Ii]['\\u2019]m|[Tt]his[ \\t]+is)[ \\t]+`, min: 2 },
+    { before: `${anyCase(['contact', 'call', 'email', 'ask', 'tell', 'refund', 'notify', 'message', 'on behalf of', 'signed by', 'prepared by', 'submitted by', 'requested by', 'spoke with', 'spoke to', 'reply to'])}[ \\t]+`, min: 2 },
+    {
+      before: `${anyCase(['best', 'best regards', 'kind regards', 'warm regards', 'regards', 'sincerely', 'thanks', 'many thanks', 'thank you', 'cheers', 'yours truly', 'respectfully'])}(?:,[ \\t]+|[,.!]?[ \\t]*(?:\\r?\\n[ \\t]*){1,2}(?:[-~][ \\t]*)?)`,
+      min: 1,
+      caps: true,
+      after: '(?=[ \\t]*(?:[\\r\\n,|]|(?![^])))'
+    },
+    { before: '', min: 2, after: `(?=[ \\t]+(?:(?:has|had|just|also|then|recently)[ \\t]+)?${NAME_VERBS}(?![\\p{L}\\p{N}_]))` },
+    { before: '', min: 2, after: `(?=[ \\t]+${NAME_POSSESSIONS}(?![\\p{L}\\p{N}_]))`, possessive: true }
+  ].map((cue) => Object.freeze({
+    re: new RegExp(`((?:${cue.left || NAME_LEFT})${cue.before})(${nameSource(cue.min)})${cue.after || ''}`, 'gmu'),
+    min: cue.min,
+    caps: Boolean(cue.caps),
+    possessive: Boolean(cue.possessive)
+  })));
+
+  // Forms such as "customer name: mira chen" are explicit enough to accept lowercase.
+  const LOWERCASE_NAME_RE = new RegExp(
+    `((?:${NAME_LEFT})${NAME_FIELD_OWNERS}[ \\t_-]?[Nn](?:ame|AME)${NAME_LABEL_END})(\\p{L}[\\p{L}\\p{M}'.-]{1,40}(?:[ \\t]+\\p{L}[\\p{L}\\p{M}'.-]{0,40}){1,2})(?=[ \\t]*(?:["',;|)\\r\\n]|(?![^])))`, 'gmu');
+
+  function wordSet(words) {
+    return new Set(words.split(' '));
+  }
+
+  const NOT_NAME_WORDS = wordSet('a the this that these those it its he she they we you your our their his her when while if after before because since then than and or but for from with without about yesterday today tomorrow tonight monday tuesday wednesday thursday friday saturday sunday january february march april june july august september october november december please also however can could would should what who whom why how where which there everyone everybody all folks world again advance sir madam friend friends colleagues hi hello hey dear thanks thank regards sincerely cheers mr mrs ms miss dr prof not none null unknown missing redacted provided same below above pending confidential phone email mail mobile cell fax address date dob ssn id number name initials card account order invoice ticket subject re fwd cc bcc status note notes summary reason message male female');
+  const ORGANIZATION_WORDS = wordSet('inc llc ltd corp corporation company co gmbh plc group holdings trading cooperative bank credit union university college school hospital clinic institute foundation association agency department dept office team support service services success care sales billing finance payroll operations marketing engineering security admin administrator help desk customer customers client clients patient patients user users employee employees member members guest manager management cloud api server database system systems platform software app portal dashboard guide policy plan report review request experience journey relations resources street avenue road lane drive boulevard city county state states');
+  // Parts of a name that are also ordinary words are hidden only inside the full name, never on their own.
+  const ORDINARY_NAME_WORDS = wordSet('will may mark grace hope faith joy rose bill art rich grant chase drew frank pat sue bob rob jack gene june april august page long price best young king white black brown green gray grey rice wood woods stone field fields brook banks day days case cook baker carter first new north south east west major general power powers love good wise small little short strong sharp bright rush street park parks church hill lake rivers early holiday summer winter english french call church ford chance early bond cash penny sunny van den der');
+
+  // Returns the person-name slice of a capitalized run, or null when what is left does not look like a person.
+  function trimName(run, cue) {
+    const words = [];
+    const wordRe = /[^ \t]+/g;
+    let match;
+    while ((match = wordRe.exec(run)) !== null) words.push({ text: match[0], start: match.index });
+    const key = (word) => word.text.toLowerCase().replace(/['\u2019]s$/, '').replace(/\.$/, '');
+
+    while (words.length > 0 && NOT_NAME_WORDS.has(key(words[0]))) words.shift();
+    let min = cue.min;
+    for (let index = 0; index < words.length; index += 1) {
+      const organization = ORGANIZATION_WORDS.has(key(words[index]));
+      const acronym = !cue.caps && /^\p{Lu}{2,}$/u.test(words[index].text);
+      if (organization || acronym || NOT_NAME_WORDS.has(key(words[index]))) {
+        if (organization) min = Math.max(min, 2);
+        words.length = index;
+        break;
+      }
+    }
+    if (words.length < min || !words.some((word) => /\p{L}{2}/u.test(word.text))) return null;
+    const start = words[0].start;
+    const last = words[words.length - 1];
+    const value = run.slice(start, last.start + last.text.length).replace(/['\u2019][sS]$/, '');
+    return { start, value };
+  }
+
+  function emailNames(text) {
+    const pairs = [];
+    for (const email of detectEmails(text)) {
+      const local = email.value.slice(0, email.value.lastIndexOf('@')).split('+')[0];
+      const parts = local.split(/[._-]+/).map((part) => part.replace(/\d+$/, '').toLowerCase()).filter(Boolean);
+      if (parts.length < 2 || parts.length > 3) continue;
+      const ends = [parts[0], parts[parts.length - 1]];
+      if (ends.every((part) => /^[a-z]{2,40}$/.test(part) && !NOT_NAME_WORDS.has(part) && !ORGANIZATION_WORDS.has(part))) pairs.push(ends);
+    }
+    return pairs;
+  }
+
+  function detectPersonNames(text) {
+    const found = [];
+    const names = new Set();
+    const add = (start, value, basis) => {
+      found.push({ type: 'PERSON_NAME', start, end: start + value.length, value, details: { basis } });
+      names.add(value);
+    };
+
+    for (const cue of NAME_CUES) {
+      cue.re.lastIndex = 0;
+      let match;
+      while ((match = cue.re.exec(text)) !== null) {
+        if (cue.possessive && !/['\u2019]s$/i.test(match[2])) continue;
+        const name = trimName(match[2], cue);
+        if (name) add(match.index + match[1].length + name.start, name.value, 'context');
+      }
+    }
+
+    LOWERCASE_NAME_RE.lastIndex = 0;
+    let labelled;
+    while ((labelled = LOWERCASE_NAME_RE.exec(text)) !== null) {
+      const words = labelled[2].toLowerCase().split(/[ \t]+/);
+      if (words.some((word) => NOT_NAME_WORDS.has(word) || ORGANIZATION_WORDS.has(word))) continue;
+      add(labelled.index + labelled[1].length, labelled[2], 'context');
+    }
+
+    const findAll = (source, flags, basis) => {
+      const re = new RegExp(`(${NAME_LEFT})(${source})(?![\\p{L}\\p{N}_])`, flags);
+      let match;
+      while ((match = re.exec(text)) !== null) {
+        add(match.index + match[1].length, match[2], basis);
+      }
+    };
+
+    const pairs = emailNames(text).map(([first, last]) => {
+      return `${first}${NAME_GAP}(?:\\p{L}\\.?${NAME_GAP})?${last}|${last},?${NAME_GAP}${first}`;
+    });
+    if (pairs.length > 0) findAll(Array.from(new Set(pairs)).join('|'), 'giu', 'email');
+
+    if (names.size > 0) {
+      const full = Array.from(names);
+      const parts = new Set();
+      for (const name of full) {
+        for (const part of name.split(/[ \t,]+/)) {
+          if (/^\p{Lu}[\p{L}\p{M}'\u2019-]{2,}$/u.test(part) && !ORDINARY_NAME_WORDS.has(part.toLowerCase())) parts.add(part);
+        }
+      }
+      const longestFirst = (a, b) => b.length - a.length;
+      const multiWord = full.filter((name) => /[ \t]/.test(name)).sort(longestFirst);
+      if (multiWord.length > 0) findAll(multiWord.map((name) => name.split(/[ \t]+/).map(escapeRegExp).join('\\s+')).join('|'), 'giu', 'repeat');
+      if (parts.size > 0) findAll(Array.from(parts).sort(longestFirst).map(escapeRegExp).join('|'), 'gu', 'repeat');
+    }
+    return found;
+  }
+
   function escapeRegExp(value) {
     return asText(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -573,16 +785,6 @@
     });
   }
 
-  function fingerprint(value) {
-    const text = asText(value);
-    let hash = 0x811c9dc5;
-    for (let index = 0; index < text.length; index += 1) {
-      hash ^= text.charCodeAt(index);
-      hash = Math.imul(hash, 0x01000193) >>> 0;
-    }
-    return hash.toString(16).padStart(8, '0');
-  }
-
   function countCategories(findings) {
     const counts = {};
     for (const category of CATEGORY_ORDER) counts[category] = 0;
@@ -624,7 +826,6 @@
       riskWeight: meta.riskWeight,
       details: Object.assign({}, candidate.details || {}),
       maskedValue: maskEntity(candidate.type, candidate.value),
-      fingerprint: fingerprint(candidate.value),
       context: contextFor(text, candidate.start, candidate.end)
     });
   }
@@ -659,6 +860,7 @@
     if (policy.enabled.DATE_OF_BIRTH) candidates.push(...detectDatesOfBirth(text));
     if (policy.enabled.IBAN) candidates.push(...detectIbans(text));
     if (policy.enabled.STREET_ADDRESS) candidates.push(...detectStreetAddresses(text));
+    if (policy.enabled.PERSON_NAME) candidates.push(...detectPersonNames(text));
     if (policy.enabled.CUSTOM_TERMS) {
       const custom = detectCustomTerms(text, policy.customTerms);
       candidates.push(...custom.findings);
@@ -777,12 +979,20 @@
       return `${compact.slice(0, 4)} **** **** ${compact.slice(-4)}`;
     }
     if (type === 'STREET_ADDRESS') return '[MASKED:STREET_ADDRESS]';
+    if (type === 'PERSON_NAME') return '[MASKED:PERSON_NAME]';
     if (type === 'CUSTOM_TERMS') return '[MASKED:CUSTOM_TERM]';
     return '[MASKED:ENTITY]';
   }
 
   function redactionLabel(type) {
     return type === 'CUSTOM_TERMS' ? 'CUSTOM_TERM' : type;
+  }
+
+  // Summary for shared reports. It names the kind of value found and never carries a character, digit, or hash of it.
+  function redactedSummary(finding) {
+    const details = finding.details || {};
+    const kind = details.brand || details.keyKind || '';
+    return `[REDACTED:${redactionLabel(finding.type)}${kind ? ` ${kind}` : ''}]`;
   }
 
   function replacementFor(finding, mode, vault) {
@@ -968,8 +1178,7 @@
       'end',
       'token',
       includeRaw ? 'raw_value' : 'safe_value',
-      'length',
-      'fingerprint'
+      'length'
     ]];
 
     for (const finding of findings) {
@@ -980,9 +1189,8 @@
         finding.start,
         finding.end,
         finding.token || '',
-        includeRaw ? finding.value : (finding.maskedValue || maskEntity(finding.type, finding.value)),
-        finding.length,
-        finding.fingerprint || fingerprint(finding.value || '')
+        includeRaw ? finding.value : redactedSummary(finding),
+        finding.length
       ]);
     }
 
@@ -1023,7 +1231,7 @@
       lines.push('| None | No entities detected |  |  |  |');
     } else {
       for (const finding of findings) {
-        const value = includeRaw ? finding.value : (finding.maskedValue || maskEntity(finding.type, finding.value));
+        const value = includeRaw ? finding.value : redactedSummary(finding);
         lines.push(`| ${markdownEscape(finding.id)} | ${markdownEscape(finding.type)} | ${markdownEscape(finding.token || '')} | ${markdownEscape((finding.frameworks || []).join('; '))} | ${markdownEscape(value)} |`);
       }
     }
@@ -1075,6 +1283,10 @@
     if (!policy.enabled || typeof policy.enabled !== 'object') throw new Error('Invalid policy category toggles.');
     const enabled = {};
     for (const category of CATEGORY_ORDER) {
+      if (policy.enabled[category] === undefined && LATER_CATEGORIES.includes(category)) {
+        enabled[category] = true;
+        continue;
+      }
       if (typeof policy.enabled[category] !== 'boolean') throw new Error(`Missing policy toggle for ${category}.`);
       enabled[category] = policy.enabled[category];
     }
@@ -1118,7 +1330,6 @@
           type: entry.type
         };
         if (includeRaw) base.value = entry.value;
-        else base.valueHash = fingerprint(entry.value);
         return base;
       })
     };
@@ -1168,7 +1379,7 @@
     Object.freeze({
       id: 'billing-escalation',
       title: 'Customer Support Billing Escalation',
-      label: 'Synthetic fixture. Email, phone, valid Luhn Visa test card, and address.',
+      label: 'Synthetic fixture. Name, email, phone, valid Luhn Visa test card, and address.',
       text: [
         'SYNTHETIC TRAINING FIXTURE. No real customer, card, or address is represented.',
         '',
@@ -1272,7 +1483,7 @@
     ibanCheck,
     cardBrand,
     maskEntity,
-    fingerprint,
+    redactedSummary,
     parseCustomTerms,
     exportCsv,
     exportMarkdown,

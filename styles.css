@@ -880,6 +880,7 @@ mark.ent-PHONE,
 mark.ent-SSN,
 mark.ent-DATE_OF_BIRTH,
 mark.ent-STREET_ADDRESS,
+mark.ent-PERSON_NAME,
 mark.ent-IPV4,
 mark.ent-CUSTOM_TERMS {
   border-color: var(--identity-border);

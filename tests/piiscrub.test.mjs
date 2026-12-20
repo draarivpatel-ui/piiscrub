@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -61,7 +63,7 @@ test('engine exports the complete public API', () => {
   const names = [
     'scan', 'scrub', 'pseudonymize', 'mask', 'redact', 'rehydrate', 'createVault',
     'resolveOverlaps', 'assessCompliance', 'scoreFindings', 'riskBand', 'estimateTokens',
-    'luhnCheck', 'ibanCheck', 'cardBrand', 'maskEntity', 'fingerprint', 'parseCustomTerms',
+    'luhnCheck', 'ibanCheck', 'cardBrand', 'maskEntity', 'redactedSummary', 'parseCustomTerms',
     'exportCsv', 'exportMarkdown', 'exportPolicy', 'restorePolicy', 'exportVault', 'restoreVault'
   ];
   for (const name of names) {
@@ -73,12 +75,12 @@ test('engine exports the complete public API', () => {
   A.deepEqual(engine.FRAMEWORK_ORDER, ['PCI-DSS', 'HIPAA Safe Harbor', 'GDPR', 'Secrets Hygiene']);
 });
 
-test('detector catalog has exactly the ten required categories in stable order', () => {
+test('detector catalog has exactly the eleven required categories in stable order', () => {
   A.deepEqual(engine.CATEGORY_ORDER, [
     'EMAIL', 'PHONE', 'SSN', 'CREDIT_CARD', 'API_KEY', 'IPV4',
-    'DATE_OF_BIRTH', 'IBAN', 'STREET_ADDRESS', 'CUSTOM_TERMS'
+    'DATE_OF_BIRTH', 'IBAN', 'STREET_ADDRESS', 'PERSON_NAME', 'CUSTOM_TERMS'
   ]);
-  A.equal(new Set(engine.CATEGORY_ORDER).size, 10);
+  A.equal(new Set(engine.CATEGORY_ORDER).size, 11);
 });
 
 test('every detector category has complete deterministic metadata', () => {
@@ -660,7 +662,8 @@ test('CSV export defaults to safe values and omits raw identifiers', () => {
   A.match(csv, /safe_value/);
   A.notMatch(csv, /raw_value/);
   A.notMatch(csv, /mira\.chen@example\.com/);
-  A.match(csv, /m\*\*\*@example\.com/);
+  A.match(csv, /\[REDACTED:EMAIL\]/);
+  A.notMatch(csv, /m\*\*\*|1111|0198/);
   A.match(csv, /\[EMAIL_1\]/);
 });
 
@@ -682,7 +685,8 @@ test('Markdown export writes a privacy brief without raw values', () => {
   A.match(markdown, /PCI-DSS/);
   A.match(markdown, /HIPAA Safe Harbor/);
   A.match(markdown, /\[EMAIL_1\]/);
-  A.match(markdown, /m\*\*\*@example\.com/);
+  A.match(markdown, /\[REDACTED:EMAIL\]/);
+  A.notMatch(markdown, /m\*\*\*|1111|0198/);
   A.notMatch(markdown, /mira\.chen@example\.com/);
 });
 
@@ -735,7 +739,7 @@ test('safe vault export omits raw values and cannot be used for rehydration rest
   const payload = JSON.parse(exported);
   A.equal(payload.rawValuesIncluded, false);
   A.equal(payload.entries[0].value, undefined);
-  A.equal(typeof payload.entries[0].valueHash, 'string');
+  A.deepEqual(Object.keys(payload.entries[0]), ['token', 'type']);
   A.throws(() => engine.restoreVault(exported), /omits raw values/);
 });
 
@@ -753,12 +757,6 @@ test('vault restore rejects malformed, duplicate, and category-mismatched entrie
   const emptyValue = JSON.parse(JSON.stringify(valid));
   emptyValue.entries[0].value = '';
   A.throws(() => engine.restoreVault(emptyValue), /token or value/);
-});
-
-test('fingerprinting is deterministic and value-sensitive', () => {
-  A.equal(engine.fingerprint('a@example.com'), engine.fingerprint('a@example.com'));
-  A.notEqual(engine.fingerprint('a@example.com'), engine.fingerprint('b@example.com'));
-  A.match(engine.fingerprint('a@example.com'), /^[0-9a-f]{8}$/);
 });
 
 test('token estimation is deterministic and handles empty input', () => {
@@ -856,12 +854,10 @@ test('manifest is local, parseable, and offline-app compatible', () => {
   A.notMatch(readProjectFile('manifest.webmanifest'), /https?:\/\//);
 });
 
-test('test suite itself uses relocation-safe fileURLToPath URL resolution and never hardcodes the parent folder', () => {
+test('test suite itself uses relocation-safe fileURLToPath URL resolution', () => {
   const source = readProjectFile('tests/piiscrub.test.mjs');
-  const parentName = path.basename(rootDir);
   A.match(source, /fileURLToPath\(new URL\('\.', import\.meta\.url\)\)/);
   A.equal(source.includes('.path' + 'name'), false);
-  A.equal(source.includes(parentName), false);
   A.ok(rootDir.length > 0, 'root resolution must work even when parent folders contain spaces');
 });
 
@@ -879,10 +875,149 @@ test('README is honest, local-first, and carries exactly one concise AI disclosu
   const readme = readProjectFile('README.md');
   A.match(readme, /zero npm dependencies/);
   A.match(readme, /zero external scripts/);
+  A.match(readme, /https:\/\/aariv\.xyz\/piiscrub\//);
   A.match(readme, /AI disclosure:/);
   A.equal((readme.match(/AI disclosure:/g) || []).length, 1);
   A.notMatch(readme, /\b(?:GPT|Claude|Gemini|OpenAI|Anthropic)\b/);
   A.match(readme, /not a guarantee/);
+});
+
+test('default sample never leaves the customer name in any mode', () => {
+  const doc = engine.STARTER_DOCUMENTS[0];
+  A.match(doc.text, /Mira Chen/);
+  for (const mode of engine.MODE_ORDER) {
+    A.notMatch(engine.scrub(doc.text, { mode }).scrubbedText, /Mira|Chen/i, mode);
+  }
+  const report = engine.pseudonymize(doc.text);
+  A.deepEqual(valuesFor(doc.text, 'PERSON_NAME'), ['Mira Chen']);
+  A.match(report.scrubbedText, /Support summary: \[NAME_1\] asked/);
+  A.equal(engine.rehydrate(report.scrubbedText, report.vault).text, doc.text);
+});
+
+test('person names are detected from labels, roles, greetings, signatures, verbs, and emails', () => {
+  const cases = [
+    ['customer Omar Haddad called twice', ['Omar Haddad']],
+    ['Patient: Lena Park Phone: 4155550198', ['Lena Park']],
+    ['Customer name: mira chen', ['mira chen']],
+    ['{"name": "Ana de la Cruz"}', ['Ana de la Cruz']],
+    ['From: Mira Chen <support@example.com>', ['Mira Chen']],
+    ['Hi Mira, thanks for waiting', ['Mira']],
+    ['Best regards,\nJo\u00e3o Silva', ['Jo\u00e3o Silva']],
+    ['Yesterday Priya Nair asked for help', ['Priya Nair']],
+    ["Mira Chen's account is locked", ['Mira Chen']],
+    ['Dr. Okafor signed off', ['Okafor']],
+    ['priya nair wrote from priya.nair@example.com', ['priya nair']]
+  ];
+  for (const [text, expected] of cases) A.deepEqual(valuesFor(text, 'PERSON_NAME'), expected, text);
+});
+
+test('later mentions of a detected name are covered without hiding ordinary words', () => {
+  A.deepEqual(valuesFor('Dear Ravi,\nTell Ravi the order shipped.', 'PERSON_NAME'), ['Ravi', 'Ravi']);
+  A.deepEqual(valuesFor('Will Smith asked. Will you reply? Smith agreed.', 'PERSON_NAME'), ['Will Smith', 'Smith']);
+});
+
+test('name detector ignores teams, organizations, and headings', () => {
+  for (const text of [
+    'Hi Team', 'Best Regards', 'Dear Customer Support', 'Customer Support Billing Escalation',
+    'Wire recipient: Example Trading Cooperative', 'No customer name, account number', 'Patient initials: R.T.',
+    'customer name: not provided', 'Thanks for the help', 'The Quick Start guide is ready'
+  ]) {
+    A.deepEqual(valuesFor(text, 'PERSON_NAME'), [], text);
+  }
+});
+
+test('unformatted and tight area-code US phone numbers are detected', () => {
+  for (const phone of ['4155550198', '(415)555-0198', '(415)5550198', '+1(415)555-0198', '14155550198']) {
+    A.deepEqual(valuesFor(`call ${phone}.`, 'PHONE'), [phone], phone);
+  }
+});
+
+test('plain digit phone detection rejects timestamps, decimals, and longer identifiers', () => {
+  for (const text of ['epoch 1766102400', 'epoch 1766102400123', 'order 8675309012345678', 'ratio 0.4155550198', 'id 12-4155550198', 'code 4150550198']) {
+    A.deepEqual(valuesFor(text, 'PHONE'), [], text);
+  }
+});
+
+test('SSNs without dashes are detected only with SSN context and valid parts', () => {
+  for (const text of ['SSN 123456789', 'ssn: 123456789', '"user_ssn":"123456789"', 'Social Security number is 123456789', '123456789 (SSN)']) {
+    A.deepEqual(valuesFor(text, 'SSN'), ['123456789'], text);
+    A.notMatch(engine.pseudonymize(text).scrubbedText, /123456789/, text);
+  }
+  for (const text of ['account 123456789', 'session 123456789', 'SSN 000456789', 'SSN 1234567890']) {
+    A.deepEqual(valuesFor(text, 'SSN'), [], text);
+  }
+});
+
+test('GitHub, Slack, and Google key prefixes are detected', () => {
+  const cases = [
+    ['ghp_', 36, 'GitHub personal access token'],
+    ['github_pat_', 60, 'GitHub fine-grained token'],
+    ['gho_', 36, 'GitHub app or OAuth token'],
+    ['ghs_', 36, 'GitHub app or OAuth token'],
+    ['xoxb-', 40, 'Slack token'],
+    ['xoxp-', 40, 'Slack token'],
+    ['xapp-', 40, 'Slack token'],
+    ['AI' + 'za', 35, 'Google API key']
+  ];
+  for (const [prefix, length, kind] of cases) {
+    const secret = prefix + 'd4'.repeat(length).slice(0, length);
+    const finding = oneFinding(`key=${secret}.`, 'API_KEY');
+    A.equal(finding.value, secret, prefix);
+    A.equal(finding.details.keyKind, kind, prefix);
+    A.ok(!engine.pseudonymize(`key=${secret}.`).scrubbedText.includes(secret), prefix);
+  }
+  A.deepEqual(valuesFor('AI' + 'za' + 'd'.repeat(34), 'API_KEY'), [], 'too short for a Google key');
+});
+
+test('shared exports carry nothing that could recover an SSN or secret', () => {
+  const build = (ssn, secret) => {
+    const report = engine.pseudonymize(`SSN ${ssn} key ${secret}`);
+    return [engine.exportCsv(report.findings), engine.exportMarkdown(report), engine.exportVault(report.vault, { includeRaw: false })];
+  };
+  const first = build('123-45-6789', GITHUB_FAKE);
+  const second = build('219-09-9999', 'ghp_' + 'e7'.repeat(18));
+  // Different values giving byte-identical exports proves that no digit or hash of the value is present.
+  A.deepEqual(first, second);
+  for (const output of first) A.notMatch(output, /6789|fingerprint|hash/i);
+  A.match(first[0], /\[REDACTED:SSN\]/);
+  A.equal(engine.fingerprint, undefined);
+  A.equal(engine.scan('SSN 123-45-6789').findings[0].fingerprint, undefined);
+});
+
+test('policy files saved before the name detector still restore', () => {
+  const older = JSON.parse(engine.exportPolicy({ mode: 'mask' }));
+  delete older.policy.enabled.PERSON_NAME;
+  A.equal(engine.restorePolicy(older).enabled.PERSON_NAME, true);
+});
+
+test('UI makes no safety promise and does not store the prompt by default', () => {
+  const index = readProjectFile('index.html');
+  const app = readProjectFile('src/app.js');
+  for (const source of [index, app, readProjectFile('README.md')]) A.notMatch(source, /safe for (?:a )?cloud/i);
+  A.equal((index.match(/>No known patterns left</g) || []).length, 2);
+  A.match(index, /id="rememberRawInput">/);
+  A.match(app, /rawText: rememberRaw \? els\.rawInput\.value : ''/);
+  A.match(app, /customTerms: rememberRaw \?/);
+  A.match(app, /rehydrateInput: rememberRaw \?/);
+  A.match(app, /RETIRED_STORAGE_KEYS = \['piiscrub\.frontier26\.state\.v1'\]/);
+});
+
+// Runs the whole suite from folders named like a normal clone. The guard stops the copy from copying itself again.
+test('suite passes whatever the project folder is called', { skip: Boolean(process.env.PIISCRUB_CLONE_RUN) }, () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'clone-check-'));
+  try {
+    for (const name of ['piiscrub', 'renamed folder']) {
+      const target = path.join(base, name);
+      fs.cpSync(rootDir, target, { recursive: true, filter: (source) => !['.git', 'node_modules'].includes(path.basename(source)) });
+      const env = { ...process.env, PIISCRUB_CLONE_RUN: '1' };
+      delete env.NODE_TEST_CONTEXT;
+      const run = spawnSync(process.execPath, ['--test', 'tests/piiscrub.test.mjs'], { cwd: target, env, encoding: 'utf8' });
+      A.equal(run.status, 0, `${name}: ${run.stdout}${run.stderr}`);
+      A.match(run.stdout, /pass [1-9]/, name);
+    }
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
 });
 
 test('assertion budget is met', () => {

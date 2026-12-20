@@ -10,7 +10,9 @@
     return;
   }
 
-  const STORAGE_KEY = 'piiscrub.frontier26.state.v1';
+  const STORAGE_KEY = 'piiscrub.frontier26.state.v2';
+  // Version 1 saved raw prompts by default, so its data is deleted instead of migrated.
+  const RETIRED_STORAGE_KEYS = ['piiscrub.frontier26.state.v1'];
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
   const DETECTOR_HELP = Object.freeze({
@@ -23,6 +25,7 @@
     DATE_OF_BIRTH: 'Birth-context dates only',
     IBAN: 'ISO 7064 mod-97 checked',
     STREET_ADDRESS: 'Street, unit, city, and ZIP',
+    PERSON_NAME: 'Names near labels, greetings, or emails',
     CUSTOM_TERMS: 'Your literal or regex blocklist'
   });
 
@@ -36,6 +39,7 @@
     DATE_OF_BIRTH: 'DOB',
     IBAN: 'IBAN',
     STREET_ADDRESS: 'Address',
+    PERSON_NAME: 'Name',
     CUSTOM_TERMS: 'Custom'
   });
 
@@ -49,7 +53,8 @@
     'ledgerEmpty', 'ledgerCount', 'rehydrateInput', 'rehydrateBtn', 'rehydrateOutput',
     'unknownList', 'vaultStatus', 'resetVaultBtn', 'csvBtn', 'markdownBtn', 'policyBtn',
     'safeVaultBtn', 'rawVaultBtn', 'restoreVaultBtn', 'restoreVaultInput', 'exportStatus', 'themeBtn', 'themeLabel',
-    'printBtn', 'storageStatusText', 'serviceWorkerStatus', 'policyWarnings'
+    'printBtn', 'storageStatusText', 'serviceWorkerStatus', 'policyWarnings',
+    'scrubbedNoteDesktop', 'scrubbedNoteMobile'
   ];
 
   const els = {};
@@ -143,6 +148,14 @@
     scanAndRender();
   }
 
+  function purgeRetiredState() {
+    try {
+      for (const key of RETIRED_STORAGE_KEYS) localStorage.removeItem(key);
+    } catch (error) {
+      // Storage is unavailable, so there is nothing to remove.
+    }
+  }
+
   function getSavedState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -162,8 +175,8 @@
       if (typeof saved.starterId === 'string' && engine.STARTER_DOCUMENTS.some((doc) => doc.id === saved.starterId)) {
         els.starterSelect.value = saved.starterId;
       }
-      if (typeof saved.customTerms === 'string') els.customTermsInput.value = saved.customTerms;
-      if (typeof saved.rememberRaw === 'boolean') els.rememberRawInput.checked = saved.rememberRaw;
+      if (typeof saved.customTerms === 'string' && saved.rememberRaw === true) els.customTermsInput.value = saved.customTerms;
+      els.rememberRawInput.checked = saved.rememberRaw === true;
       if (saved.enabled && typeof saved.enabled === 'object') {
         els.detectorGrid.querySelectorAll('input[data-category]').forEach((input) => {
           if (typeof saved.enabled[input.dataset.category] === 'boolean') {
@@ -175,11 +188,11 @@
         const modeInput = document.querySelector(`input[name="mode"][value="${saved.mode}"]`);
         if (modeInput) modeInput.checked = true;
       }
-      if (typeof saved.rawText === 'string' && saved.rememberRaw !== false) {
+      if (typeof saved.rawText === 'string' && saved.rememberRaw === true) {
         els.rawInput.value = saved.rawText;
         rawTextRestored = true;
       }
-      if (typeof saved.rehydrateInput === 'string') {
+      if (typeof saved.rehydrateInput === 'string' && saved.rememberRaw === true) {
         els.rehydrateInput.value = saved.rehydrateInput;
       }
     }
@@ -199,20 +212,20 @@
     if (state.restoring) return;
     const rememberRaw = els.rememberRawInput.checked;
     const payload = {
-      version: 1,
+      version: 2,
       theme: state.theme,
       rememberRaw,
       rawText: rememberRaw ? els.rawInput.value : '',
-      rehydrateInput: els.rehydrateInput.value,
+      rehydrateInput: rememberRaw ? els.rehydrateInput.value : '',
       starterId: els.starterSelect.value,
-      customTerms: els.customTermsInput.value,
+      customTerms: rememberRaw ? els.customTermsInput.value : '',
       mode: collectPolicy().mode,
       enabled: collectPolicy().enabled
     };
 
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      els.storageStatusText.textContent = rememberRaw ? 'Autosaved locally' : 'Settings saved, raw prompt not stored';
+      els.storageStatusText.textContent = rememberRaw ? 'Autosaved locally' : 'Settings saved, prompt not stored';
     } catch (error) {
       els.storageStatusText.textContent = 'Local autosave unavailable';
     }
@@ -252,6 +265,21 @@
     renderLedger(report);
     renderVaultStatus();
     renderWarnings(report);
+    renderScrubbedNote(report);
+  }
+
+  // The claim covers only the detectors that ran, so it changes when one is off or something is still found.
+  function scrubbedNote(report) {
+    const left = Object.values(report.compliance.residualCategoryCounts).reduce((sum, count) => sum + count, 0);
+    if (left > 0) return `${left} known pattern${left === 1 ? '' : 's'} left`;
+    if (Object.values(report.policy.enabled).includes(false)) return 'Some detectors are off';
+    return 'No known patterns left';
+  }
+
+  function renderScrubbedNote(report) {
+    const note = scrubbedNote(report);
+    els.scrubbedNoteDesktop.textContent = note;
+    els.scrubbedNoteMobile.textContent = note;
   }
 
   function renderRisk(report) {
@@ -406,8 +434,7 @@
         finding.type,
         finding.replacement || '',
         (finding.frameworks || []).join('; '),
-        finding.maskedValue,
-        finding.fingerprint
+        engine.redactedSummary(finding)
       ];
       for (const value of cells) {
         const cell = document.createElement('td');
@@ -500,13 +527,13 @@
   function exportCsv() {
     const report = requireReport();
     downloadText('piiscrub-entity-ledger.csv', engine.exportCsv(report.findings, { includeRaw: false }), 'text/csv;charset=utf-8');
-    setExportStatus('CSV ledger exported with masked values.', 'good');
+    setExportStatus('CSV ledger exported without raw values.', 'good');
   }
 
   function exportMarkdown() {
     const report = requireReport();
     downloadText('piiscrub-privacy-audit.md', engine.exportMarkdown(report, { includeRaw: false }), 'text/markdown;charset=utf-8');
-    setExportStatus('Markdown privacy brief exported with masked values.', 'good');
+    setExportStatus('Markdown privacy brief exported without raw values.', 'good');
   }
 
   function exportPolicy() {
@@ -667,6 +694,7 @@
   function init() {
     populateStarters();
     renderDetectorToggles();
+    purgeRetiredState();
     applySavedState();
     applyTheme();
     bindEvents();
