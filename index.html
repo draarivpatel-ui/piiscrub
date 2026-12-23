@@ -113,11 +113,11 @@
         <text x="110" y="72" text-anchor="middle" class="pipeline-stage">Raw Prompt</text>
         <text x="110" y="98" text-anchor="middle" class="pipeline-note">Local</text>
         <text x="380" y="72" text-anchor="middle" class="pipeline-stage">Scrubbed Prompt</text>
-        <text x="380" y="98" text-anchor="middle" class="pipeline-note" id="scrubbedNoteDesktop">No known patterns left</text>
+        <text x="380" y="98" text-anchor="middle" class="pipeline-note" id="scrubbedNoteDesktop">No known patterns detected</text>
         <text x="650" y="72" text-anchor="middle" class="pipeline-stage">Re-Hydrated Answer</text>
         <text x="650" y="98" text-anchor="middle" class="pipeline-note">Local</text>
-        <text x="241" y="70" text-anchor="middle" class="pipeline-step">pseudonymize</text>
-        <text x="511" y="70" text-anchor="middle" class="pipeline-step">restore</text>
+        <text x="241" y="24" text-anchor="middle" class="pipeline-step">pseudonymize</text>
+        <text x="511" y="24" text-anchor="middle" class="pipeline-step">restore</text>
       </svg>
       <svg class="pipeline-svg pipeline-mobile-svg" viewBox="0 0 390 326" role="img" aria-labelledby="pipelineMobileTitle pipelineMobileDesc">
         <title id="pipelineMobileTitle">Three stage local vault pipeline</title>
@@ -141,11 +141,11 @@
         <text x="195" y="41" text-anchor="middle" class="pipeline-stage">Raw Prompt</text>
         <text x="195" y="64" text-anchor="middle" class="pipeline-note">Local</text>
         <text x="195" y="157" text-anchor="middle" class="pipeline-stage">Scrubbed Prompt</text>
-        <text x="195" y="180" text-anchor="middle" class="pipeline-note" id="scrubbedNoteMobile">No known patterns left</text>
+        <text x="195" y="180" text-anchor="middle" class="pipeline-note" id="scrubbedNoteMobile">No known patterns detected</text>
         <text x="195" y="273" text-anchor="middle" class="pipeline-stage">Re-Hydrated Answer</text>
         <text x="195" y="296" text-anchor="middle" class="pipeline-note">Local</text>
-        <text x="210" y="103" class="pipeline-step">pseudonymize</text>
-        <text x="210" y="219" class="pipeline-step">restore</text>
+        <text x="205" y="106" class="pipeline-step">pseudonymize</text>
+        <text x="205" y="222" class="pipeline-step">restore</text>
       </svg>
     </div>
   </section>
@@ -193,6 +193,7 @@
           <span>Custom sensitive terms</span>
           <textarea id="customTermsInput" rows="4" spellcheck="false" placeholder="One per line. Literal by default. Use regex:pattern or /pattern/i for a regular expression."></textarea>
         </label>
+        <p class="name-reminder" id="nameReminder" role="status" hidden></p>
         <div class="policy-warnings" id="policyWarnings" role="status" aria-live="polite"></div>
       </details>
     </section>
@@ -258,7 +259,10 @@
     <section class="panel rehydrate-panel" aria-labelledby="rehydrateHeading">
       <div class="panel-heading-row">
         <h2 id="rehydrateHeading">Rehydration tester</h2>
-        <button type="button" class="btn btn-primary" id="rehydrateBtn">Rehydrate locally</button>
+        <div class="button-pair">
+          <button type="button" class="btn btn-secondary" id="loadSampleReplyBtn">Load Sample AI Reply</button>
+          <button type="button" class="btn btn-primary" id="rehydrateBtn">Rehydrate locally</button>
+        </div>
       </div>
       <label class="field-block" for="rehydrateInput">
         <span>LLM response containing placeholders</span>
@@ -278,7 +282,9 @@
     </section>
 
     <section class="panel export-panel" aria-labelledby="exportHeading">
-      <h2 id="exportHeading">Exports and restore</h2>
+      <div class="panel-heading-row">
+        <h2 id="exportHeading">Exports and restore</h2>
+      </div>
       <div class="export-grid">
         <button type="button" class="btn btn-secondary" id="csvBtn">
           <svg class="icon" aria-hidden="true"><use href="#icon-download"></use></svg>

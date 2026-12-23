@@ -374,7 +374,7 @@ test('API key detector recognizes required secret families', () => {
     [OPENAI_FAKE, 'OpenAI-style key'],
     [AWS_FAKE, 'AWS access key id'],
     [GITHUB_FAKE, 'GitHub personal access token'],
-    [STRIPE_FAKE, 'Stripe live secret key'],
+    [STRIPE_FAKE, 'Stripe secret key'],
     [JWT_FAKE, 'JWT']
   ];
   for (const [secret, kind] of cases) {
@@ -611,7 +611,7 @@ test('individual detector toggles disable only the selected category', () => {
 
 test('leak risk scoring and bands are deterministic at boundaries', () => {
   const cases = [
-    [0, 'Clean'], [1, 'Low'], [24, 'Low'], [25, 'Moderate'], [49, 'Moderate'],
+    [0, 'Nothing detected'], [1, 'Low'], [24, 'Low'], [25, 'Moderate'], [49, 'Moderate'],
     [50, 'High'], [74, 'High'], [75, 'Critical'], [100, 'Critical']
   ];
   for (const [score, band] of cases) {
@@ -627,7 +627,7 @@ test('compliance auditor computes framework counts, residual risk, and token del
   A.equal(compliance.frameworkExposure['Secrets Hygiene'].count, 1);
   A.ok(compliance.riskScore >= 50);
   A.equal(compliance.residualRiskScore, 0);
-  A.equal(compliance.residualRiskBand, 'Clean');
+  A.equal(compliance.residualRiskBand, 'Nothing detected');
   A.equal(typeof compliance.tokenDelta, 'number');
   A.equal(compliance.tokensBefore, engine.estimateTokens(report.originalText));
   A.equal(compliance.tokensAfter, engine.estimateTokens(report.scrubbedText));
@@ -637,7 +637,7 @@ test('compliance auditor computes framework counts, residual risk, and token del
 test('clean input has a zero leak risk score and zero framework exposure', () => {
   const report = engine.pseudonymize('Compare two launch plans and summarize the tradeoffs.');
   A.equal(report.compliance.riskScore, 0);
-  A.equal(report.compliance.riskBand, 'Clean');
+  A.equal(report.compliance.riskBand, 'Nothing detected');
   for (const framework of engine.FRAMEWORK_ORDER) {
     A.equal(report.compliance.frameworkExposure[framework].count, 0, framework);
   }
@@ -675,10 +675,10 @@ test('clinical starter detects HIPAA Safe Harbor identifiers', () => {
   const doc = engine.STARTER_DOCUMENTS[1];
   const report = engine.pseudonymize(doc.text);
   const types = report.findings.map((finding) => finding.type);
-  for (const type of ['DATE_OF_BIRTH', 'SSN', 'EMAIL', 'PHONE', 'STREET_ADDRESS', 'IPV4']) {
+  for (const type of ['DATE_OF_BIRTH', 'SSN', 'EMAIL', 'PHONE', 'STREET_ADDRESS', 'IPV4', 'PERSON_NAME']) {
     A.ok(types.includes(type), type);
   }
-  A.equal(report.compliance.frameworkExposure['HIPAA Safe Harbor'].count, 6);
+  A.equal(report.compliance.frameworkExposure['HIPAA Safe Harbor'].count, 7);
   A.equal(engine.rehydrate(report.scrubbedText, report.vault).text, doc.text);
 });
 
@@ -1002,7 +1002,7 @@ test('later mentions of a detected name are covered without hiding ordinary word
 test('name detector ignores teams, organizations, and headings', () => {
   for (const text of [
     'Hi Team', 'Best Regards', 'Dear Customer Support', 'Customer Support Billing Escalation',
-    'Wire recipient: Example Trading Cooperative', 'No customer name, account number', 'Patient initials: R.T.',
+    'Wire recipient: Example Trading Cooperative', 'No customer name, account number',
     'customer name: not provided', 'Thanks for the help', 'The Quick Start guide is ready'
   ]) {
     A.deepEqual(valuesFor(text, 'PERSON_NAME'), [], text);
@@ -1089,7 +1089,7 @@ test('UI makes no safety promise and does not store the prompt by default', () =
   const index = readProjectFile('index.html');
   const app = readProjectFile('src/app.js');
   for (const source of [index, app, readProjectFile('README.md')]) A.notMatch(source, /safe for (?:a )?cloud/i);
-  A.equal((index.match(/>No known patterns left</g) || []).length, 2);
+  A.equal((index.match(/>No known patterns detected</g) || []).length, 2);
   A.match(index, /id="rememberRawInput">/);
   A.match(app, /rawText: rememberRaw \? els\.rawInput\.value : ''/);
   A.match(app, /customTerms: rememberRaw \?/);
@@ -1861,6 +1861,178 @@ test('suite passes whatever the project folder is called', { skip: Boolean(proce
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('labelled initials are detected as person names in every mode', () => {
+  const cases = [
+    ['Patient initials: R.T.', 'R.T.'],
+    ['Initials: J.D.', 'J.D.'],
+    ['patient initials: AB', 'AB'],
+    ['Customer initials: X.Y.Z.', 'X.Y.Z.'],
+    ['Initials: A.B.C.D.', 'A.B.C.D.'],
+    ['Employee initials: MK', 'MK'],
+    ['"initials": "RT"', 'RT']
+  ];
+  for (const [text, expected] of cases) {
+    A.deepEqual(valuesFor(text, 'PERSON_NAME'), [expected], text);
+    for (const mode of engine.MODE_ORDER) {
+      const report = engine.scrub(text, { mode });
+      A.equal(report.scrubbedText.includes(expected), false, `${mode}: ${text}`);
+      A.equal(report.compliance.residualRiskScore, 0, `${mode}: ${text}`);
+    }
+    const report = engine.pseudonymize(text);
+    A.equal(engine.rehydrate(report.scrubbedText, report.vault).text, text, text);
+  }
+});
+
+test('unlabelled initials and ordinary capitalized pairs are not read as person names', () => {
+  for (const text of [
+    'The R.T. test passed',
+    'See section A.B for details',
+    'Appendix C.D covers this',
+    'Use option A.B or C.D'
+  ]) {
+    A.deepEqual(valuesFor(text, 'PERSON_NAME'), [], text);
+  }
+});
+
+test('all standard Stripe key prefixes are detected', () => {
+  const cases = [
+    ['sk_live_' + 'a'.repeat(24), 'Stripe secret key'],
+    ['sk_test_' + 'b'.repeat(24), 'Stripe secret key'],
+    ['rk_live_' + 'c'.repeat(24), 'Stripe secret key'],
+    ['rk_test_' + 'd'.repeat(24), 'Stripe secret key'],
+    ['pk_live_' + 'e'.repeat(24), 'Stripe publishable key'],
+    ['pk_test_' + 'f'.repeat(24), 'Stripe publishable key']
+  ];
+  for (const [key, kind] of cases) {
+    const finding = oneFinding(`key = ${key}`, 'API_KEY');
+    A.equal(finding.value, key, key.slice(0, 16));
+    A.equal(finding.details.keyKind, kind, key.slice(0, 16));
+    for (const mode of engine.MODE_ORDER) {
+      A.equal(engine.scrub(`key = ${key}`, { mode }).scrubbedText.includes(key), false, `${mode}: ${key.slice(0, 16)}`);
+    }
+  }
+});
+
+test('zero risk score reports Nothing detected instead of Clean', () => {
+  A.equal(engine.riskBand(0), 'Nothing detected');
+  const report = engine.pseudonymize('Compare two plans and summarize the tradeoffs.');
+  A.equal(report.compliance.riskBand, 'Nothing detected');
+  A.equal(report.compliance.residualRiskBand, 'Nothing detected');
+  const brief = engine.exportMarkdown(report);
+  A.match(brief, /Nothing detected/);
+  A.notMatch(brief, /\bClean\b/);
+});
+
+test('a fresh vault numbers the first value of each category from 1', () => {
+  // Scanning a document, clearing, and scanning a new document must not carry old entries forward.
+  const first = engine.pseudonymize('Email alpha@example.com and beta@example.net.');
+  A.equal(first.vault.entries.length, 2);
+  A.deepEqual(first.vault.entries.map((entry) => entry.token), ['[EMAIL_1]', '[EMAIL_2]']);
+
+  // A fresh scan with no seed vault starts numbering from 1 again.
+  const second = engine.pseudonymize('Email gamma@example.org.');
+  A.equal(second.vault.entries.length, 1);
+  A.deepEqual(second.vault.entries.map((entry) => entry.token), ['[EMAIL_1]']);
+  A.equal(second.findings[0].replacement, '[EMAIL_1]');
+
+  // Seeding from the first vault would have produced [EMAIL_3], which is the leak this prevents.
+  const seeded = engine.pseudonymize('Email gamma@example.org.', { vault: first.vault });
+  A.equal(seeded.findings[0].replacement, '[EMAIL_3]');
+});
+
+test('clearWorkbench resets the vault and says so in the page source', () => {
+  const app = readProjectFile('src/app.js');
+  const clearFn = /function clearWorkbench\(\) \{[\s\S]*?\n  \}/.exec(app);
+  A.ok(clearFn, 'clearWorkbench should be defined');
+  A.match(clearFn[0], /state\.vault = engine\.createVault/);
+  A.match(clearFn[0], /vault cleared/);
+  A.match(clearFn[0], /No sensitive values remain in memory/);
+});
+
+test('scanAndRender starts from a fresh vault unless a seed is explicitly passed', () => {
+  const app = readProjectFile('src/app.js');
+  const scanFn = /function scanAndRender\(seedVault\) \{[[\s\S]*?\n  \}/.exec(app);
+  A.ok(scanFn, 'scanAndRender should accept a seedVault parameter');
+  A.match(scanFn[0], /vault: seedVault \|\| null/);
+  A.notMatch(scanFn[0], /vault: state\.vault/);
+});
+
+test('loadStarter resets the vault before scanning', () => {
+  const app = readProjectFile('src/app.js');
+  const loadFn = /function loadStarter\(\) \{[[\s\S]*?\n  \}/.exec(app);
+  A.ok(loadFn, 'loadStarter should be defined');
+  A.match(loadFn[0], /state\.vault = engine\.createVault/);
+});
+
+test('restoreVaultFile passes the restored vault as the scan seed', () => {
+  const app = readProjectFile('src/app.js');
+  const restoreFn = /function restoreVaultFile\(file\) \{[[[\s\S]*?\n  \}/.exec(app);
+  A.ok(restoreFn, 'restoreVaultFile should be defined');
+  A.match(restoreFn[0], /scanAndRender\(restored\)/);
+});
+
+test('Restore panel has a Load Sample AI Reply button that builds a reply from vault tokens', () => {
+  const index = readProjectFile('index.html');
+  const app = readProjectFile('src/app.js');
+  A.match(index, /id="loadSampleReplyBtn"/);
+  A.match(index, /Load Sample AI Reply/);
+  const loadFn = /function loadSampleReply\(\) \{[[[\s\S]*?\n  \}/.exec(app);
+  A.ok(loadFn, 'loadSampleReply should be defined');
+  A.match(loadFn[0], /state\.vault\.entries/);
+  A.match(loadFn[0], /rehydrateNow\(\)/);
+  A.match(app, /loadSampleReplyBtn.*addEventListener\('click', loadSampleReply\)/);
+});
+
+test('name reminder appears when non-empty text yields no person names', () => {
+  const index = readProjectFile('index.html');
+  const app = readProjectFile('src/app.js');
+  A.match(index, /id="nameReminder"/);
+  const reminderFn = /function renderNameReminder\(report\) \{[[[\s\S]*?\n  \}/.exec(app);
+  A.ok(reminderFn, 'renderNameReminder should be defined');
+  A.match(reminderFn[0], /categoryCounts\.PERSON_NAME/);
+  A.match(reminderFn[0], /custom sensitive terms/i);
+  A.match(app, /renderNameReminder\(report\)/);
+});
+
+test('diagram caption no longer claims patterns are gone', () => {
+  const index = readProjectFile('index.html');
+  A.notMatch(index, /No known patterns left/);
+  A.equal((index.match(/No known patterns detected/g) || []).length, 2);
+  const app = readProjectFile('src/app.js');
+  A.notMatch(app, /No known patterns left/);
+  A.match(app, /No known patterns detected/);
+});
+
+test('export panel heading is wrapped in a panel-heading-row for spacing', () => {
+  const index = readProjectFile('index.html');
+  const exportPanel = /<section class="panel export-panel"[\s\S]*?<\/section>/.exec(index);
+  A.ok(exportPanel);
+  A.match(exportPanel[0], /<div class="panel-heading-row">[\s\S]*?<h2 id="exportHeading">/);
+});
+
+test('pipeline step labels sit above the diagram boxes without overlap', () => {
+  const index = readProjectFile('index.html');
+  // Desktop: step labels at y=24 are above the boxes that start at y=34.
+  const desktopSteps = index.match(/<text x="\d+" y="24" text-anchor="middle" class="pipeline-step">/g) || [];
+  A.equal(desktopSteps.length, 2, 'both desktop step labels should be at y=24');
+  A.notMatch(index, /<text x="241" y="70"/);
+  A.notMatch(index, /<text x="511" y="70"/);
+});
+
+test('MIT LICENSE file exists and names the public identity', () => {
+  const license = readProjectFile('LICENSE');
+  A.match(license, /MIT License/);
+  A.match(license, /draarivpatel-ui/);
+  A.match(license, /Permission is hereby granted, free of charge/);
+});
+
+test('README carries the live URL, the demo video URL, and the Stripe prefixes', () => {
+  const readme = readProjectFile('README.md');
+  A.match(readme, /https:\/\/aariv\.xyz\/piiscrub\//);
+  A.match(readme, /https:\/\/youtu\.be\/eaS0L51BVFE/);
+  A.match(readme, /sk_live_|sk_test_|rk_live_|rk_test_|pk_live_|pk_test/);
 });
 
 test('assertion budget is met', () => {

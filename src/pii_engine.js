@@ -330,7 +330,8 @@
     Object.freeze({ kind: 'GitHub app or OAuth token', re: /\bgh[ousr]_[A-Za-z0-9_-]{20,}(?:\.[A-Za-z0-9_-]{8,}){0,2}/g }),
     Object.freeze({ kind: 'Slack token', re: /\b(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}/g }),
     Object.freeze({ kind: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35,}/g }),
-    Object.freeze({ kind: 'Stripe live secret key', re: /\bsk_live_[A-Za-z0-9]{16,}\b/g }),
+    Object.freeze({ kind: 'Stripe secret key', re: /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\b/g }),
+    Object.freeze({ kind: 'Stripe publishable key', re: /\bpk_(?:live|test)_[A-Za-z0-9]{16,}\b/g }),
     Object.freeze({ kind: 'JWT', re: /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g }),
     Object.freeze({ kind: 'Bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/-]{20,}={0,2}\b/g }),
     Object.freeze({ kind: 'Google OAuth client secret', re: /\bGOCSPX-[A-Za-z0-9_-]{18,}/g }),
@@ -1031,6 +1032,17 @@
   const LOWERCASE_NAME_RE = new RegExp(
     `((?:${NAME_LEFT})${NAME_FIELD_OWNERS}[ \\t_-]?[Nn](?:ame|AME)${NAME_LABEL_END})(\\p{L}[\\p{L}\\p{M}'.-]{1,40}(?:[ \\t]+\\p{L}[\\p{L}\\p{M}'.-]{0,40}){1,2})(?=[ \\t]*(?:["',;|)\\r\\n]|(?![^])))`, 'gmu');
 
+  // Labelled initials such as "Patient initials: R.T." or "Initials: J.D." are always direct identifiers under
+  // HIPAA Safe Harbor, so they are reported whenever a label introduces them, with or without dots between letters.
+  const INITIALS_LABEL_SOURCE = anyCase([
+    'initials', 'patient initials', 'customer initials', 'client initials', 'employee initials',
+    'member initials', 'student initials', 'user initials', 'account initials', 'subscriber initials'
+  ]);
+  const LABELLED_INITIALS_RE = new RegExp(
+    `((?:${NAME_LEFT})${INITIALS_LABEL_SOURCE}["']?[ \\t]*[:=][ \\t]*["']?)((?:\\p{Lu}\\.?){2,4})(?![\\p{L}\\p{N}])`,
+    'gmu'
+  );
+
   function wordSet(words) {
     return new Set(words.split(' '));
   }
@@ -1106,6 +1118,12 @@
       const words = labelled[2].toLowerCase().split(/[ \t]+/);
       if (words.some((word) => NOT_NAME_WORDS.has(word) || ORGANIZATION_WORDS.has(word))) continue;
       add(labelled.index + labelled[1].length, labelled[2], 'context');
+    }
+
+    LABELLED_INITIALS_RE.lastIndex = 0;
+    let initialsMatch;
+    while ((initialsMatch = LABELLED_INITIALS_RE.exec(text)) !== null) {
+      add(initialsMatch.index + initialsMatch[1].length, initialsMatch[2], 'context');
     }
 
     const findAll = (source, flags, basis) => {
@@ -1435,7 +1453,10 @@
     if (type === 'CREDIT_CARD') return `****-****-****-${last4 || '0000'}`;
     if (type === 'API_KEY') {
       if (/^AKIA[0-9A-Z]{16}$/.test(text)) return `AKIA...${last4}`;
-      if (/^sk_live_/.test(text)) return `sk_live_...${last4}`;
+      if (/^(?:sk|rk|pk)_(?:live|test)_/.test(text)) {
+        const prefix = text.slice(0, text.indexOf('_', text.indexOf('_') + 1) + 1);
+        return `${prefix}...${last4}`;
+      }
       if (/^sk-/.test(text)) return `sk-...${last4}`;
       if (/^ghp_/.test(text)) return `ghp_...${last4}`;
       if (/^eyJ/.test(text)) return `eyJ...${last4}`;
@@ -1575,7 +1596,7 @@
   }
 
   function riskBand(score) {
-    if (score <= 0) return 'Clean';
+    if (score <= 0) return 'Nothing detected';
     if (score < 25) return 'Low';
     if (score < 50) return 'Moderate';
     if (score < 75) return 'High';

@@ -372,6 +372,7 @@ button:disabled {
 }
 
 .risk-band.clean,
+.risk-band.nothing-detected,
 .risk-band.low {
   border-color: var(--sage);
   color: var(--sage-strong);
@@ -714,6 +715,21 @@ input[type="radio"] {
 
 .custom-terms textarea {
   min-height: 96px;
+}
+
+.name-reminder {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-small);
+  background: var(--surface-inset);
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.name-reminder[hidden] {
+  display: none;
 }
 
 .policy-warnings {

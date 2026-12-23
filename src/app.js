@@ -54,7 +54,7 @@
     'unknownList', 'vaultStatus', 'resetVaultBtn', 'csvBtn', 'markdownBtn', 'policyBtn',
     'safeVaultBtn', 'rawVaultBtn', 'restoreVaultBtn', 'restoreVaultInput', 'exportStatus', 'themeBtn', 'themeLabel',
     'printBtn', 'storageStatusText', 'serviceWorkerStatus', 'policyWarnings', 'printLeftover',
-    'scrubbedNoteDesktop', 'scrubbedNoteMobile'
+    'scrubbedNoteDesktop', 'scrubbedNoteMobile', 'loadSampleReplyBtn', 'nameReminder'
   ];
 
   const els = {};
@@ -145,6 +145,7 @@
   function loadStarter() {
     const doc = currentStarter();
     els.rawInput.value = doc.text;
+    state.vault = engine.createVault(null, collectPolicy().mode);
     scanAndRender();
   }
 
@@ -243,13 +244,16 @@
     state.scanTimer = setTimeout(scanAndRender, 160);
   }
 
-  function scanAndRender() {
+  // Every scan starts from a fresh vault so partial values typed along the way never linger as orphaned entries
+  // and the first value of each category in the current document always numbers from 1. The vault that results
+  // becomes the session vault used for rehydration until the next scan replaces it.
+  function scanAndRender(seedVault) {
     const policy = collectPolicy();
     const report = engine.scrub(els.rawInput.value, {
       mode: policy.mode,
       enabled: policy.enabled,
       customTerms: policy.customTerms,
-      vault: state.vault
+      vault: seedVault || null
     });
     state.report = report;
     state.vault = report.vault;
@@ -266,6 +270,7 @@
     renderVaultStatus();
     renderWarnings(report);
     renderScrubbedNote(report);
+    renderNameReminder(report);
   }
 
   // The claim covers only the detectors that ran, so it changes when one is off or something is still found.
@@ -273,7 +278,7 @@
     const left = Object.values(report.compliance.residualCategoryCounts).reduce((sum, count) => sum + count, 0);
     if (left > 0) return `${left} known pattern${left === 1 ? '' : 's'} left`;
     if (Object.values(report.policy.enabled).includes(false)) return 'Some detectors are off';
-    return 'No known patterns left';
+    return 'No known patterns detected';
   }
 
   function renderScrubbedNote(report) {
@@ -282,9 +287,23 @@
     els.scrubbedNoteMobile.textContent = note;
   }
 
+  // When the text is non-empty but no person name was found, remind the user that unlabelled or uncommon names
+  // are easy for a heuristic to miss and can be added as custom terms.
+  function renderNameReminder(report) {
+    if (!els.nameReminder) return;
+    const text = report.originalText.trim();
+    const namesEnabled = report.policy.enabled.PERSON_NAME !== false;
+    const nameCount = report.compliance.categoryCounts.PERSON_NAME || 0;
+    const show = text.length > 0 && namesEnabled && nameCount === 0;
+    els.nameReminder.hidden = !show;
+    if (show) {
+      els.nameReminder.textContent = 'No person names were detected. Uncommon or unlabelled names can be missed. Add them as custom sensitive terms below to make sure they are scrubbed.';
+    }
+  }
+
   function renderRisk(report) {
     const compliance = report.compliance;
-    const band = compliance.riskBand.toLowerCase();
+    const band = compliance.riskBand.toLowerCase().replace(/[^a-z0-9]+/g, '-');
     els.riskScore.textContent = String(compliance.riskScore);
     els.riskBand.textContent = compliance.riskBand;
     els.riskBand.className = `risk-band ${band}`;
@@ -565,9 +584,9 @@
     if (!file) return;
     file.text().then((text) => {
       try {
-        state.vault = engine.restoreVault(text);
+        const restored = engine.restoreVault(text);
+        scanAndRender(restored);
         renderVaultStatus('restored');
-        scanAndRender();
         setExportStatus('Raw vault restored and validated.', 'good');
       } catch (error) {
         setExportStatus(error.message || 'Vault restore failed validation.', 'error');
@@ -602,13 +621,69 @@
     persistState();
   }
 
+  // Builds a realistic AI reply that references the exact tokens in the current vault, so one click shows the
+  // full scrub-to-restore round trip without typing a fake response by hand.
+  function loadSampleReply() {
+    const report = requireReport();
+    const tokens = state.vault && Array.isArray(state.vault.entries) ? state.vault.entries : [];
+    if (tokens.length === 0) {
+      setExportStatus('Scrub a prompt first so the vault has tokens to reference.', 'warning');
+      return;
+    }
+    const byType = {};
+    for (const entry of tokens) {
+      if (!byType[entry.type]) byType[entry.type] = [];
+      byType[entry.type].push(entry.token);
+    }
+    const parts = [];
+    parts.push('Thanks for waiting. Here is a summary of the request:');
+    parts.push('');
+    if (byType.PERSON_NAME && byType.PERSON_NAME.length > 0) {
+      parts.push(`The request was submitted by ${byType.PERSON_NAME[0]}.`);
+    }
+    if (byType.EMAIL && byType.EMAIL.length > 0) {
+      parts.push(`A confirmation will be sent to ${byType.EMAIL[0]}.`);
+    }
+    if (byType.PHONE && byType.PHONE.length > 0) {
+      parts.push(`If anything is unclear we will call ${byType.PHONE[0]}.`);
+    }
+    if (byType.CREDIT_CARD && byType.CREDIT_CARD.length > 0) {
+      parts.push(`The charge on card ${byType.CREDIT_CARD[0]} has been refunded in full.`);
+    }
+    if (byType.SSN && byType.SSN.length > 0) {
+      parts.push(`The record linked to ${byType.SSN[0]} has been updated.`);
+    }
+    if (byType.DATE_OF_BIRTH && byType.DATE_OF_BIRTH.length > 0) {
+      parts.push(`The date of birth on file (${byType.DATE_OF_BIRTH[0]}) was verified.`);
+    }
+    if (byType.STREET_ADDRESS && byType.STREET_ADDRESS.length > 0) {
+      parts.push(`Documents will be mailed to ${byType.STREET_ADDRESS[0]}.`);
+    }
+    if (byType.IBAN && byType.IBAN.length > 0) {
+      parts.push(`The wire to ${byType.IBAN[0]} is scheduled.`);
+    }
+    if (byType.IPV4 && byType.IPV4.length > 0) {
+      parts.push(`The session from ${byType.IPV4[0]} was reviewed.`);
+    }
+    if (byType.API_KEY && byType.API_KEY.length > 0) {
+      parts.push(`The exposed credential ${byType.API_KEY[0]} has been revoked.`);
+    }
+    if (byType.CUSTOM_TERMS && byType.CUSTOM_TERMS.length > 0) {
+      parts.push(`The internal reference ${byType.CUSTOM_TERMS[0]} was flagged.`);
+    }
+    parts.push('');
+    parts.push('Let me know if you need anything else.');
+    els.rehydrateInput.value = parts.join('\n');
+    rehydrateNow();
+  }
+
   function resetVault() {
     const approved = window.confirm('Reset the local session vault? The immediate rescan rebuilds mappings only from values detected in the loaded prompt and numbers each placeholder type again from 1. Values no longer present are not rebuilt. Tokens in earlier responses may restore a different value or none at all. Mask or redact modes create no vault mappings. Export a raw vault JSON first if you need to rehydrate earlier responses.');
     if (!approved) return;
-    state.vault = engine.createVault(null, collectPolicy().mode);
     scanAndRender();
     els.rehydrateOutput.textContent = '';
     els.unknownList.textContent = '';
+    renderVaultStatus('vault reset');
   }
 
   function clearWorkbench() {
@@ -616,7 +691,10 @@
     els.rehydrateInput.value = '';
     els.rehydrateOutput.textContent = '';
     els.unknownList.textContent = '';
+    state.vault = engine.createVault(null, collectPolicy().mode);
     scanAndRender();
+    renderVaultStatus('vault cleared');
+    setExportStatus('Workbench and session vault cleared. No sensitive values remain in memory.', 'good');
     els.rawInput.focus();
   }
 
@@ -672,6 +750,7 @@
     });
     els.clearBtn.addEventListener('click', clearWorkbench);
     els.rehydrateBtn.addEventListener('click', rehydrateNow);
+    if (els.loadSampleReplyBtn) els.loadSampleReplyBtn.addEventListener('click', loadSampleReply);
     els.rehydrateInput.addEventListener('input', persistState);
     els.resetVaultBtn.addEventListener('click', resetVault);
 
